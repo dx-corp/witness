@@ -3,11 +3,11 @@
   "projection": "witness",
   "projectionSchemaVersion": 1,
   "sourceRepository": "dx-corp/mono",
-  "sourceSha": "d909270c4350b5687a411488266d26acc3ac3591",
+  "sourceSha": "63dfd731daa0aa234e4bc0176f0daa9691c358f9",
   "destinationRepository": "dx-corp/witness",
-  "priorProjectedBase": "277b82f38c4dd347b11f4ac87ddb76869c3b86b2",
+  "priorProjectedBase": "7edb66668ff31dddd57820449c816fc4fcdebb82",
   "definitionDigest": "6651feb378b59660d64cc3e220d62c6a7a1868c27b10f0f127c66929e03c2555",
   "toolDigest": "8e8fdcb1f4a52f41b768238a0cf319baee5b7924",
-  "contentDigest": "b86e532d9aca4a4a47c814cfd673abed0fb069dee2adbb684fe7162b9273a970",
+  "contentDigest": "37be1ef234d67e50e5ed0b4befbf3f79816cc00c8fa6b565ac0834b2ef16e101",
   "publicationEligible": true
 }

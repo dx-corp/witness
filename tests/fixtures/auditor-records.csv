@@ -1,0 +1,2 @@
+Record,Result,Reason,Values evaluated,Source record,Source data read,Last synced,Evaluated,Result since
+dx-corp/eval2otel,Failing,rule_finding,"visibility = ""public""",resource_family:github.repository 1034236075,2026-10-19 03:51 UTC,,2026-10-27 07:20 UTC,

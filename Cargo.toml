@@ -1,0 +1,44 @@
+[package]
+name = "witness"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+license = "Apache-2.0"
+repository = "https://github.com/dx-corp/witness"
+description = "Read-only signed population censuses and offline verification"
+
+[[bin]]
+name = "witness"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+anyhow = "1.0"
+aws-types = "=1.6.0"
+aws-config = { version = "=1.9.0", default-features = false, features = ["default-https-client", "rt-tokio"] }
+aws-sdk-sts = { version = "=1.108.0", default-features = false, features = ["default-https-client", "rt-tokio"] }
+aws-sdk-kms = { version = "=1.112.0", default-features = false, features = ["rt-tokio"] }
+aws-sdk-iam = { version = "=1.128.0", default-features = false, features = ["rt-tokio"] }
+aws-sdk-organizations = { version = "=1.132.0", default-features = false, features = ["rt-tokio"] }
+base64 = "0.22"
+clap = { version = "4.5", features = ["derive"] }
+csv = "1.4"
+ed25519-dalek = { version = "=3.0.0", default-features = false, features = ["alloc", "pkcs8", "pem", "zeroize"] }
+hex = "0.4"
+p256 = { version = "=0.14.0", default-features = false, features = ["ecdsa", "pem", "std"] }
+rand = "0.8"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+serde_jcs = "=0.4.0"
+sha2 = "0.10"
+time = { version = "0.3", features = ["formatting", "parsing"] }
+tokio = { version = "1.48", features = ["macros", "net", "rt-multi-thread", "time"] }
+
+[dev-dependencies]
+tempfile = "3.14"
+
+[lints.rust]
+unsafe_code = "forbid"

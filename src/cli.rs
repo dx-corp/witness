@@ -1,0 +1,242 @@
+use crate::{aws, chain, github, output, reconcile, signer::Key};
+use anyhow::{Context, Result, ensure};
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use std::path::PathBuf;
+#[derive(Parser)]
+#[command(version, about = "Read-only signed censuses and offline proof checks")]
+pub struct Cli {
+    #[command(subcommand)]
+    pub command: Command,
+}
+#[derive(Subcommand)]
+pub enum Command {
+    Census {
+        #[command(subcommand)]
+        source: Census,
+    },
+    Keygen {
+        #[command(subcommand)]
+        algorithm: Keygen,
+    },
+    Pubkey {
+        signer: String,
+        #[arg(long)]
+        pem: bool,
+    },
+    Verify {
+        envelope: PathBuf,
+        #[arg(long)]
+        public_key: String,
+        #[arg(long)]
+        members: Option<PathBuf>,
+    },
+    Reconcile {
+        #[arg(long)]
+        census: PathBuf,
+        #[arg(long)]
+        population: PathBuf,
+        #[arg(long)]
+        format: Option<String>,
+        #[arg(long)]
+        id_column: Option<String>,
+    },
+    Chain {
+        #[command(subcommand)]
+        command: Chain,
+    },
+}
+#[derive(Args)]
+pub struct Write {
+    #[arg(long)]
+    out: PathBuf,
+    #[arg(long)]
+    signer: String,
+}
+#[derive(Subcommand)]
+pub enum Census {
+    Github {
+        #[arg(long)]
+        org: String,
+        #[arg(long, default_value = "GITHUB_TOKEN")]
+        token_env: String,
+        #[command(flatten)]
+        write: Write,
+    },
+    Aws {
+        #[arg(long, value_enum)]
+        population: Population,
+        #[arg(long)]
+        profile: Option<String>,
+        #[arg(long)]
+        region: Option<String>,
+        #[command(flatten)]
+        write: Write,
+    },
+}
+#[derive(Clone, ValueEnum)]
+pub enum Population {
+    #[value(name = "iam_users")]
+    IamUsers,
+    #[value(name = "org_accounts")]
+    OrgAccounts,
+}
+#[derive(Subcommand)]
+pub enum Keygen {
+    Ed25519 {
+        #[arg(long)]
+        out: PathBuf,
+    },
+}
+#[derive(Subcommand)]
+pub enum Chain {
+    Verify {
+        directory: PathBuf,
+        #[arg(long)]
+        max_gap: Option<String>,
+    },
+}
+fn duration(input: &str) -> Result<std::time::Duration> {
+    let split = input
+        .find(|c: char| !c.is_ascii_digit())
+        .context("duration requires s, m, h or d suffix")?;
+    let (number, unit) = input.split_at(split);
+    let multiplier = match unit {
+        "s" => 1,
+        "m" => 60,
+        "h" => 3600,
+        "d" => 86400,
+        _ => anyhow::bail!("duration requires s, m, h or d suffix"),
+    };
+    let seconds = number
+        .parse::<u64>()?
+        .checked_mul(multiplier)
+        .context("duration overflow")?;
+    ensure!(seconds > 0, "duration must be positive");
+    Ok(std::time::Duration::from_secs(seconds))
+}
+async fn key(spec: &str) -> Result<Key> {
+    let config = if spec.starts_with("kms:") {
+        Some(aws::config(None, None).await)
+    } else {
+        None
+    };
+    Key::load(spec, config.as_ref()).await
+}
+pub async fn run(command: Command) -> Result<u8> {
+    match command {
+        Command::Keygen {
+            algorithm: Keygen::Ed25519 { out },
+        } => println!("{}", crate::signer::keygen(&out)?),
+        Command::Pubkey { signer, pem } => println!("{}", key(&signer).await?.public_key(pem)?),
+        Command::Census { source } => {
+            let (collected, write, signer) = match source {
+                Census::Github {
+                    org,
+                    token_env,
+                    write,
+                } => {
+                    let token = std::env::var(token_env)
+                        .context("token environment variable unavailable")?;
+                    let signer = key(&write.signer).await?;
+                    (
+                        github::census(
+                            reqwest::Url::parse("https://api.github.com/")?,
+                            &org,
+                            &token,
+                        )
+                        .await?,
+                        write,
+                        signer,
+                    )
+                }
+                Census::Aws {
+                    population,
+                    profile,
+                    region,
+                    write,
+                } => {
+                    let config = aws::config(profile, region).await;
+                    let signer = Key::load(&write.signer, Some(&config)).await?;
+                    (
+                        aws::census(
+                            &config,
+                            match population {
+                                Population::IamUsers => "iam_users",
+                                Population::OrgAccounts => "org_accounts",
+                            },
+                        )
+                        .await?,
+                        write,
+                        signer,
+                    )
+                }
+            };
+            let complete = collected.predicate.complete;
+            println!(
+                "{}",
+                output::write(collected, &write.out, &signer)
+                    .await?
+                    .display()
+            );
+            return Ok(u8::from(!complete));
+        }
+        Command::Verify {
+            envelope,
+            public_key,
+            members,
+        } => {
+            let public = if public_key.contains("BEGIN PUBLIC KEY") {
+                public_key
+            } else if std::path::Path::new(&public_key).is_file() {
+                std::fs::read_to_string(public_key)?
+            } else {
+                public_key
+            };
+            let statement = output::read(&envelope)?.verify(&public)?;
+            let automatic = output::local_member(&envelope, &statement.predicate.members_ref)?;
+            let members = members.or_else(|| automatic.exists().then_some(automatic));
+            if let Some(path) = members {
+                output::check_members(&statement, &path)?;
+                println!("valid signature and members digest");
+            } else {
+                println!("valid signature; members not checked (file absent)");
+            }
+        }
+        Command::Reconcile {
+            census,
+            population,
+            format,
+            id_column,
+        } => {
+            let result = reconcile::compare(
+                &census,
+                &population,
+                format.as_deref(),
+                id_column.as_deref(),
+            )?;
+            println!("Set comparison only; signature not authenticated. Run verify separately.");
+            println!(
+                "witnessed {} · in population {} · matched {}",
+                result.witnessed, result.population, result.matched
+            );
+            println!("witnessed but missing from population");
+            for id in &result.missing {
+                println!("{id}");
+            }
+            println!("in population but not witnessed");
+            for id in &result.extra {
+                println!("{id}");
+            }
+            return Ok(u8::from(!result.equal()));
+        }
+        Command::Chain {
+            command: Chain::Verify { directory, max_gap },
+        } => {
+            chain::verify(&directory, max_gap.as_deref().map(duration).transpose()?)?;
+            println!(
+                "links and requested gaps valid; signatures not checked; removed suffixes need an independently known head"
+            );
+        }
+    }
+    Ok(0)
+}

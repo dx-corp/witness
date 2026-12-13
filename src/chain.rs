@@ -1,12 +1,8 @@
-use crate::{
-    digest,
-    dsse::Envelope,
-    statement::{Source, Statement},
-};
+use crate::{access::Observation, digest, dsse::Envelope, statement::Source};
 use anyhow::{Result, ensure};
 use std::{collections::BTreeMap, fs, path::Path};
 pub struct Entry {
-    pub statement: Statement,
+    pub statement: Observation,
     pub bytes: Vec<u8>,
     pub time: time::OffsetDateTime,
 }
@@ -22,9 +18,9 @@ pub fn entries(directory: &Path) -> Result<Vec<Entry>> {
             "chain envelope must be a regular file"
         );
         let bytes = fs::read(entry.path())?;
-        let statement = serde_json::from_slice::<Envelope>(&bytes)?.statement()?;
+        let statement = serde_json::from_slice::<Envelope>(&bytes)?.observation()?;
         let time = time::OffsetDateTime::parse(
-            &statement.predicate.observed_at,
+            statement.observed_at(),
             &time::format_description::well_known::Rfc3339,
         )?;
         entries.push(Entry {
@@ -42,30 +38,26 @@ pub fn verify(directory: &Path, max_gap: Option<std::time::Duration>) -> Result<
     let entries = entries(directory)?;
     ensure!(!entries.is_empty(), "no envelopes found");
     for entry in entries {
-        let p = &entry.statement.predicate;
-        let key = (
-            entry.statement.predicate_type.clone(),
-            p.source.clone(),
-            p.population.clone(),
-        );
+        let p = &entry.statement;
+        let key = p.chain_key();
         match previous.get(&key) {
             Some((digest, time)) => {
                 ensure!(
-                    p.previous.as_ref() == Some(digest),
+                    p.previous().as_ref() == Some(digest),
                     "chain link broken at {}",
-                    p.observed_at
+                    p.observed_at()
                 );
                 ensure!(entry.time > *time, "non-increasing chain timestamp");
                 if let Some(max) = max_gap {
                     ensure!(
                         (entry.time - *time).unsigned_abs() <= max,
                         "chain time gap at {}",
-                        p.observed_at
+                        p.observed_at()
                     );
                 }
             }
             None => ensure!(
-                p.previous.is_none(),
+                p.previous().is_none(),
                 "chain starts with missing predecessor"
             ),
         }

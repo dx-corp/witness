@@ -90,9 +90,12 @@ pub async fn write(mut data: Collected, directory: &Path, signer: &impl Signer) 
     data.predicate.members_ref = format!("{name}.members.txt");
     let mut prior = crate::chain::entries(directory)?;
     prior.retain(|e| {
-        e.statement.predicate.source == data.predicate.source
-            && e.statement.predicate.population == data.predicate.population
-            && e.statement.predicate_type == format!("{}/census/v1", crate::statement::NAMESPACE)
+        e.statement.chain_key()
+            == (
+                format!("{}/census/v1", crate::statement::NAMESPACE),
+                data.predicate.source.clone(),
+                data.predicate.population.clone(),
+            )
     });
     if let Some(previous) = prior.last() {
         ensure!(
@@ -109,5 +112,55 @@ pub async fn write(mut data: Collected, directory: &Path, signer: &impl Signer) 
     );
     create(&directory.join(format!("{name}.members.txt")), &bytes).context("writing members")?;
     create(&path, &serde_json::to_vec_pretty(&envelope)?).context("writing envelope")?;
+    Ok(path)
+}
+
+pub async fn write_access(
+    mut data: crate::access::Access,
+    directory: &Path,
+    signer: &impl Signer,
+) -> Result<PathBuf> {
+    fs::create_dir_all(directory)?;
+    let time = time::OffsetDateTime::parse(
+        &data.observed_at,
+        &time::format_description::well_known::Rfc3339,
+    )?;
+    let timestamp = time.format(&time::format_description::parse_borrowed::<3>(
+        "[year][month][day]T[hour][minute][second]Z",
+    )?)?;
+    let slug: String = data
+        .source
+        .scope
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    // Multiple installations can be observed in one second; principal identity is part of their separate chain.
+    let name = format!(
+        "{timestamp}-access-{}-{slug}-{}.dsse.json",
+        data.source.kind,
+        digest::sha256(data.principal.as_bytes())
+    );
+    let key = (
+        format!("{}/access/v1", crate::statement::NAMESPACE),
+        data.source.clone(),
+        data.principal.clone(),
+    );
+    let prior = crate::chain::entries(directory)?;
+    if let Some(previous) = prior.iter().rev().find(|e| e.statement.chain_key() == key) {
+        ensure!(
+            time > previous.time,
+            "observation time must advance beyond previous envelope"
+        );
+        data.previous = Some(digest::sha256(&previous.bytes));
+    }
+    let envelope = Envelope::sign(&Statement::access(data), signer).await?;
+    let path = directory.join(name);
+    create(&path, &serde_json::to_vec_pretty(&envelope)?)?;
     Ok(path)
 }

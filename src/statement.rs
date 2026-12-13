@@ -53,13 +53,13 @@ pub struct Subject {
     pub digest: BTreeMap<String, String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Statement {
+pub struct Statement<P = Census> {
     #[serde(rename = "_type")]
     pub statement_type: String,
     pub subject: Vec<Subject>,
     #[serde(rename = "predicateType")]
     pub predicate_type: String,
-    pub predicate: Census,
+    pub predicate: P,
 }
 impl Statement {
     pub fn new(predicate: Census) -> Self {

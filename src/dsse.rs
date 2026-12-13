@@ -30,7 +30,7 @@ fn decode(input: &str) -> Result<Vec<u8>> {
         .or_else(|_| URL_SAFE_NO_PAD.decode(input))?)
 }
 impl Envelope {
-    pub async fn sign(statement: &Statement, signer: &impl Signer) -> Result<Self> {
+    pub async fn sign(statement: &impl Serialize, signer: &impl Signer) -> Result<Self> {
         let payload = serde_jcs::to_vec(statement)?;
         let sig = signer.sign(&pae(PAYLOAD_TYPE, &payload)).await?;
         Ok(Self {
@@ -42,10 +42,10 @@ impl Envelope {
             }],
         })
     }
-    pub fn statement(&self) -> Result<Statement> {
+    pub fn observation(&self) -> Result<crate::access::Observation> {
         ensure!(self.payload_type == PAYLOAD_TYPE, "unexpected payloadType");
         let payload = decode(&self.payload)?;
-        let statement: Statement = serde_json::from_slice(&payload)?;
+        let statement: crate::access::Observation = serde_json::from_slice(&payload)?;
         ensure!(
             serde_jcs::to_vec(&statement)? == payload,
             "payload is not the supported canonical statement"
@@ -53,8 +53,14 @@ impl Envelope {
         statement.validate()?;
         Ok(statement)
     }
-    pub fn verify(&self, public_key: &str) -> Result<Statement> {
-        let statement = self.statement()?;
+    pub fn statement(&self) -> Result<Statement> {
+        match self.observation()? {
+            crate::access::Observation::Census(s) => Ok(s),
+            _ => anyhow::bail!("command requires a census statement"),
+        }
+    }
+    pub fn verify_observation(&self, public_key: &str) -> Result<crate::access::Observation> {
+        let statement = self.observation()?;
         let bytes = decode(&self.payload)?;
         let input = pae(&self.payload_type, &bytes);
         ensure!(
@@ -64,5 +70,11 @@ impl Envelope {
             "no valid signature for supplied public key"
         );
         Ok(statement)
+    }
+    pub fn verify(&self, public_key: &str) -> Result<Statement> {
+        match self.verify_observation(public_key)? {
+            crate::access::Observation::Census(s) => Ok(s),
+            _ => anyhow::bail!("command requires a census statement"),
+        }
     }
 }

@@ -10,6 +10,10 @@ pub struct Cli {
 }
 #[derive(Subcommand)]
 pub enum Command {
+    Access {
+        #[command(subcommand)]
+        source: Access,
+    },
     Census {
         #[command(subcommand)]
         source: Census,
@@ -47,6 +51,9 @@ pub enum Command {
 }
 #[derive(Args)]
 pub struct Write {
+    /// Explicit output destination; creates objects without overwriting existing keys.
+    #[arg(long)]
+    s3: Option<String>,
     #[arg(long)]
     out: PathBuf,
     #[arg(long)]
@@ -72,6 +79,57 @@ pub enum Census {
         #[command(flatten)]
         write: Write,
     },
+}
+#[derive(Subcommand)]
+pub enum Access {
+    Aws {
+        #[arg(long)]
+        principal: String,
+        #[arg(long)]
+        actions: String,
+        #[arg(long)]
+        profile: Option<String>,
+        #[arg(long)]
+        region: Option<String>,
+        #[command(flatten)]
+        write: Write,
+    },
+    Github {
+        #[arg(long)]
+        org: String,
+        #[arg(long)]
+        app_slug: Option<String>,
+        #[arg(long, default_value = "GITHUB_TOKEN")]
+        token_env: String,
+        #[command(flatten)]
+        write: Write,
+    },
+}
+async fn deliver(
+    write: &Write,
+    path: &std::path::Path,
+    config: Option<&aws_config::SdkConfig>,
+) -> Result<()> {
+    if let Some(destination) = &write.s3 {
+        let destination = crate::sink::Destination::parse(destination)?;
+        let fallback;
+        let config = if let Some(config) = config {
+            config
+        } else {
+            fallback = aws::config(None, None).await;
+            &fallback
+        };
+        let result =
+            crate::sink::deliver(&crate::sink::S3::new(config), &destination, path).await?;
+        println!("S3 output uploaded without overwrite; {result}");
+    }
+    Ok(())
+}
+fn validate_destination(write: &Write) -> Result<()> {
+    if let Some(destination) = &write.s3 {
+        crate::sink::Destination::parse(destination)?;
+    }
+    Ok(())
 }
 #[derive(Clone, ValueEnum)]
 pub enum Population {
@@ -129,12 +187,13 @@ pub async fn run(command: Command) -> Result<u8> {
         } => println!("{}", crate::signer::keygen(&out)?),
         Command::Pubkey { signer, pem } => println!("{}", key(&signer).await?.public_key(pem)?),
         Command::Census { source } => {
-            let (collected, write, signer) = match source {
+            let (collected, write, signer, config) = match source {
                 Census::Github {
                     org,
                     token_env,
                     write,
                 } => {
+                    validate_destination(&write)?;
                     let token = std::env::var(token_env)
                         .context("token environment variable unavailable")?;
                     let signer = key(&write.signer).await?;
@@ -147,6 +206,7 @@ pub async fn run(command: Command) -> Result<u8> {
                         .await?,
                         write,
                         signer,
+                        None,
                     )
                 }
                 Census::Aws {
@@ -155,6 +215,7 @@ pub async fn run(command: Command) -> Result<u8> {
                     region,
                     write,
                 } => {
+                    validate_destination(&write)?;
                     let config = aws::config(profile, region).await;
                     let signer = Key::load(&write.signer, Some(&config)).await?;
                     (
@@ -168,15 +229,69 @@ pub async fn run(command: Command) -> Result<u8> {
                         .await?,
                         write,
                         signer,
+                        Some(config),
                     )
                 }
             };
             let complete = collected.predicate.complete;
+            let path = output::write(collected, &write.out, &signer).await?;
+            println!("{}", path.display());
+            deliver(&write, &path, config.as_ref()).await?;
+            return Ok(u8::from(!complete));
+        }
+        Command::Access { source } => {
+            let (reports, write, signer, config) = match source {
+                Access::Aws {
+                    principal,
+                    actions,
+                    profile,
+                    region,
+                    write,
+                } => {
+                    validate_destination(&write)?;
+                    crate::access::role_account(&principal)?;
+                    let actions = crate::access::actions(&actions)?;
+                    let config = aws::config(profile, region).await;
+                    let signer = Key::load(&write.signer, Some(&config)).await?;
+                    (
+                        vec![crate::access::aws(&config, &principal, actions).await?],
+                        write,
+                        signer,
+                        Some(config),
+                    )
+                }
+                Access::Github {
+                    org,
+                    app_slug,
+                    token_env,
+                    write,
+                } => {
+                    validate_destination(&write)?;
+                    let token = std::env::var(token_env)
+                        .context("token environment variable unavailable")?;
+                    let signer = key(&write.signer).await?;
+                    (
+                        github::access(
+                            reqwest::Url::parse("https://api.github.com/")?,
+                            &org,
+                            &token,
+                            app_slug.as_deref(),
+                        )
+                        .await?,
+                        write,
+                        signer,
+                        None,
+                    )
+                }
+            };
+            let complete = reports.iter().all(|report| report.complete);
+            for report in reports {
+                let path = output::write_access(report, &write.out, &signer).await?;
+                println!("{}", path.display());
+                deliver(&write, &path, config.as_ref()).await?;
+            }
             println!(
-                "{}",
-                output::write(collected, &write.out, &signer)
-                    .await?
-                    .display()
+                "Scope observations only; simulation and metadata do not prove actual access."
             );
             return Ok(u8::from(!complete));
         }
@@ -192,7 +307,17 @@ pub async fn run(command: Command) -> Result<u8> {
             } else {
                 public_key
             };
-            let statement = output::read(&envelope)?.verify(&public)?;
+            let observation = output::read(&envelope)?.verify_observation(&public)?;
+            let crate::access::Observation::Census(statement) = observation else {
+                ensure!(
+                    members.is_none(),
+                    "access statements do not have a census members file"
+                );
+                println!(
+                    "valid access signature; signed scope observations do not prove actual access"
+                );
+                return Ok(0);
+            };
             let automatic = output::local_member(&envelope, &statement.predicate.members_ref)?;
             let members = members.or_else(|| automatic.exists().then_some(automatic));
             if let Some(path) = members {

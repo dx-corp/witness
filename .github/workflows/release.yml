@@ -97,7 +97,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          name="witness-v${{ needs.plan.outputs.version }}-${{ matrix.target }}"
+          name="witness-${{ matrix.target }}"
           mkdir -p "dist/$name"
           exe=witness
           if [ "${{ matrix.archive }}" = zip ]; then exe=witness.exe; fi
@@ -141,16 +141,18 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          sha256sum witness-v* > SHA256SUMS
+          sha256sum witness-* > SHA256SUMS
           cat > notes.md <<EOF
+          Install: see https://github.com/${GITHUB_REPOSITORY}#install
+
           Binaries built from ${GITHUB_SHA} by this repository's release workflow.
 
           Check a download against SHA256SUMS, and its build provenance with:
 
           \`\`\`sh
-          gh attestation verify witness-v${VERSION}-<target>.tar.gz --repo ${GITHUB_REPOSITORY}
+          gh attestation verify witness-<target>.tar.gz --repo ${GITHUB_REPOSITORY}
           \`\`\`
           EOF
-          gh release create "v$VERSION" witness-v* SHA256SUMS \
+          gh release create "v$VERSION" witness-* SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "witness v$VERSION" --notes-file notes.md

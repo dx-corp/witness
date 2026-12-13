@@ -1,0 +1,156 @@
+name: release
+
+# Every version that reaches main is released once: when Cargo.toml names a
+# version with no v<version> tag yet, this builds the binaries, attests their
+# build provenance, and publishes them as a GitHub release at that commit.
+# Bumping the version in Mono (rust/tools/witness/Cargo.toml) is the whole
+# release step; the projection sync brings it here.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  # A change to this workflow builds every target on its pull request, without releasing.
+  pull_request:
+    paths: [.github/workflows/release.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      release: ${{ steps.version.outputs.release }}
+      build: ${{ steps.version.outputs.build }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Read the version and look for its tag
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ ! -f Cargo.toml ]; then echo "release=false" >> "$GITHUB_OUTPUT"; echo "build=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          case "$version" in ''|*[!0-9A-Za-z.+-]*) echo "::error::Cargo.toml has no readable package version"; exit 1;; esac
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          elif gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$version" >/dev/null 2>&1; then
+            echo "v$version is already released"
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "release=true" >> "$GITHUB_OUTPUT"
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    name: build ${{ matrix.target }}
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-gnu, runner: ubuntu-24.04, archive: tar.gz }
+          - { target: aarch64-unknown-linux-gnu, runner: ubuntu-24.04-arm, archive: tar.gz }
+          - { target: aarch64-apple-darwin, runner: macos-15, archive: tar.gz }
+          - { target: x86_64-apple-darwin, runner: macos-15, archive: tar.gz }
+          - { target: x86_64-pc-windows-msvc, runner: windows-2025, archive: zip }
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.95.0 --profile minimal --target "${{ matrix.target }}"
+          rustup default 1.95.0
+      - name: Test
+        if: runner.os == 'Linux'
+        shell: bash
+        run: cargo test --locked --release --target "${{ matrix.target }}"
+      - name: Build
+        shell: bash
+        run: cargo build --locked --release --target "${{ matrix.target }}"
+      - name: Package
+        id: package
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="witness-v${{ needs.plan.outputs.version }}-${{ matrix.target }}"
+          mkdir -p "dist/$name"
+          exe=witness
+          if [ "${{ matrix.archive }}" = zip ]; then exe=witness.exe; fi
+          cp "target/${{ matrix.target }}/release/$exe" README.md LICENSE "dist/$name/"
+          cd dist
+          if [ "${{ matrix.archive }}" = zip ]; then
+            7z a -tzip "$name.zip" "$name" >/dev/null
+            echo "file=dist/$name.zip" >> "$GITHUB_OUTPUT"
+          else
+            tar -czf "$name.tar.gz" "$name"
+            echo "file=dist/$name.tar.gz" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Attest build provenance
+        if: needs.plan.outputs.release == 'true'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ steps.package.outputs.file }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.target }}
+          path: ${{ steps.package.outputs.file }}
+          if-no-files-found: error
+
+  release:
+    name: release
+    needs: [plan, build]
+    if: needs.plan.outputs.release == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish v${{ needs.plan.outputs.version }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum witness-v* > SHA256SUMS
+          cat > notes.md <<EOF
+          Binaries built from ${GITHUB_SHA} by this repository's release workflow.
+
+          Check a download against SHA256SUMS, and its build provenance with:
+
+          \`\`\`sh
+          gh attestation verify witness-v${VERSION}-<target>.tar.gz --repo ${GITHUB_REPOSITORY}
+          \`\`\`
+          EOF
+          gh release create "v$VERSION" witness-v* SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "witness v$VERSION" --notes-file notes.md

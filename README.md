@@ -2,6 +2,8 @@
 
 `witness` lets an auditor check which GitHub repositories, AWS users or AWS accounts a company says it found. The company collects and signs its list. The auditor can check the signature and reproduce a repository comparison from a downloaded Deixic control workpaper on their own computer.
 
+For AWS dogfood, the managed mode runs an IAM role-policy simulation and an organization-wide IAM-user census inside a published Lambda. It signs the test, named population, coverage, CloudTrail window evidence, and retention details into one KMS-backed output. See [Managed AWS runs](docs/managed-aws.md) for the exact scope and limits.
+
 ## Open an assigned audit
 
 [Sign in to Witness](https://app.deixic.com/witness) with the identity invited to the audit. Choose the engagement and open **Controls → Control testing**. Select a control to download its report or the complete workpaper ZIP. Open the HTML report in a browser to print or save as PDF.

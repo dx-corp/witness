@@ -15,6 +15,8 @@ Parameters:
       Days each signed receipt is retained under S3 Object Lock in COMPLIANCE
       mode. 0 creates no output bucket. COMPLIANCE retention cannot be shortened
       or removed by any user, including the account root, until it expires.
+      1 is for demonstrations only. In production, cover the audit period plus
+      the audit firm's workpaper retention requirement.
 Conditions:
   Output: !Not [!Equals [!Ref OutputRetentionDays, 0]]
 Resources:
@@ -114,6 +116,10 @@ Resources:
               AWS: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:root
             Action: kms:*
             Resource: '*'
+          # Only the collector role may Sign. lambda:SourceFunctionArn cannot
+          # appear here: AWS evaluates it in identity policies and SCPs only,
+          # never in resource policies such as this key policy. The Sign role
+          # policy below narrows the role to this function's code.
           - Effect: Deny
             Principal: '*'
             Action: kms:Sign
@@ -155,11 +161,29 @@ Resources:
           - Effect: Allow
             Action: s3:PutObject
             Resource: !Sub ${Receipts.Arn}/receipts/*
+          # Fallback overwrite check when the runtime SDK lacks If-None-Match.
+          - Effect: Allow
+            Action: s3:ListBucketVersions
+            Resource: !GetAtt Receipts.Arn
+            Condition:
+              StringLike:
+                s3:prefix: receipts/*
   Sign:
     Type: AWS::IAM::Policy
     Properties:
       Roles: [!Ref Role]
       PolicyName: Sign
+      # lambda:SourceFunctionArn is the ARN Lambda puts in the credentials it
+      # vends to code running in this function's execution environment. AWS
+      # documents it as the unqualified function ARN: it does not support
+      # versions or aliases, so it binds Sign to this function but NOT to
+      # version :1. $LATEST or any other version of this function can still
+      # sign, and so can anyone holding credentials copied out of the
+      # function's environment. Other functions, and other principals that
+      # might assume this role, cannot. The auditor binds the receipt to the
+      # reviewed version through CloudTrail (Invoke data event on the
+      # qualified ARN, no code/configuration/version/alias changes since
+      # deployment); see README "Corroborate execution".
       PolicyDocument:
         Version: '2012-10-17'
         Statement:
@@ -168,6 +192,15 @@ Resources:
             Resource: !GetAtt SigningKey.Arn
             Condition:
               ArnEquals:
+                lambda:SourceFunctionArn: !GetAtt Collector.Arn
+          # Holds even if another policy attached to the role later grants
+          # kms:Sign: a request without the key, or from any other function,
+          # is denied.
+          - Effect: Deny
+            Action: kms:Sign
+            Resource: '*'
+            Condition:
+              ArnNotEquals:
                 lambda:SourceFunctionArn: !GetAtt Collector.Arn
   Collector:
     Type: AWS::Lambda::Function
@@ -197,6 +230,8 @@ Outputs:
     Value: !GetAtt SigningKey.Arn
   TrailArn:
     Value: !GetAtt Trail.Arn
+  LogBucket:
+    Value: !Ref Logs
   ReceiptBucket:
     Condition: Output
     Value: !Ref Receipts

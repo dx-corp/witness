@@ -40,6 +40,22 @@ def read(path):
     return json.loads(Path(path).read_bytes(), object_pairs_hook=unique)
 
 
+LAMBDA_CHANGES = (
+    "UpdateFunctionCode",
+    "UpdateFunctionConfiguration",
+    "PublishVersion",
+    "UpdateAlias",
+    "CreateAlias",
+)
+NOT_PROVEN = (
+    "The signature alone proves only that a holder of Sign on this key produced "
+    "the body. The key lets any version of this function sign, so the signature "
+    "does not prove which code version ran, that the collection happened at the "
+    "signed time, that AWS returned what the body reports, or that CloudTrail "
+    "was recording."
+)
+
+
 def verify(receipt, policy, public, slot):
     body = receipt["body"]
     signature = base64.b64decode(receipt["signature"], validate=True)
@@ -65,6 +81,11 @@ def verify(receipt, policy, public, slot):
         require(checked.returncode == 0, "invalid signature")
     for field in ("account", "function", "key"):
         require(body[field] == policy[field], "unexpected " + field)
+    require(
+        body.get("invoked_function_arn") == body["function"]
+        and body.get("aws_request_id") == body["request"],
+        "invocation fields differ",
+    )
     expected = evidence.PROCEDURES.get(slot.get("procedure", "default_group"))
     require(
         expected is not None
@@ -73,6 +94,12 @@ def verify(receipt, policy, public, slot):
         "unreviewed procedure",
     )
     require(body["nonce"] == slot["nonce"], "challenge mismatch")
+    if expected == evidence.ORG_PROCEDURE:
+        require(policy.get("organization_id"), "policy must pin organization_id")
+        require(
+            body["organization"]["id"] == policy["organization_id"],
+            "unexpected organization",
+        )
     times = [
         datetime.fromisoformat(s)
         for s in (slot["from"], body["start"], body["end"], slot["until"])
@@ -84,27 +111,64 @@ def verify(receipt, policy, public, slot):
     return body
 
 
+def trail_gaps(policy, slot):
+    """CloudTrail must already be logging when the challenge window opens."""
+    since = policy.get("trail_logging_since")
+    if since is None:
+        return ["CloudTrail start not checked"]
+    started = datetime.fromisoformat(since)
+    opened = datetime.fromisoformat(slot["from"])
+    require(started.tzinfo, "trail_logging_since needs a timezone")
+    if started >= opened:
+        return [f"CloudTrail logging began {since}, not before the window opened {slot['from']}"]
+    return []
+
+
+def log_integrity(policy, body):
+    """Report an auditor-recorded validate-logs result; never assume one."""
+    record = policy.get("log_validation")
+    if isinstance(record, dict) and record.get("result") == "valid" and record.get("through"):
+        through = datetime.fromisoformat(record["through"])
+        require(through.tzinfo, "log_validation.through needs a timezone")
+        if through >= datetime.fromisoformat(body["end"]):
+            return (
+                f"log integrity: validate-logs recorded valid through {record['through']}"
+                " (auditor-supplied; not rerun by this tool)"
+            )
+    return "log integrity: pending until digest delivered"
+
+
+def overall(gaps, failures, rows=True):
+    return "INCOMPLETE" if gaps else "FAIL" if failures else "PASS" if rows else "EMPTY"
+
+
 def evaluate(body, scope):
-    gaps, failures, rows = [], [], []
+    """Default security groups. Returns status, gaps, failures, rows, states."""
+    enumeration, reconciliation, failures, rows = [], [], [], []
     regions = body["regions"]
-    if not scope or sorted(scope) != sorted(regions):
-        gaps.append("enabled regions differ from independent inventory")
+    scope = scope or {}
+    if not scope:
+        reconciliation.append("no independent inventory supplied")
+    elif sorted(scope) != sorted(regions):
+        reconciliation.append("enabled regions differ from independent inventory")
     if sorted(r["region"] for r in body["observations"]) != sorted(regions):
-        gaps.append("regional observations missing or duplicated")
+        enumeration.append("regional observations missing or duplicated")
     for r in body["observations"]:
         region = r["region"]
         if r["complete"] is not True or "error" in r:
-            gaps.append(f"{region} incomplete read {r.get('error', '')}")
+            enumeration.append(f"{region} incomplete read {r.get('error', '')}")
         vpcs = r["vpcs"]
-        if sorted(vpcs) != sorted(scope.get(region, [])) or len(set(vpcs)) != len(vpcs):
-            gaps.append(
+        if len(set(vpcs)) != len(vpcs):
+            enumeration.append(f"{region} duplicate VPC")
+        if scope and sorted(vpcs) != sorted(scope.get(region, [])):
+            reconciliation.append(
                 f"{region} VPC difference {sorted(set(vpcs) ^ set(scope.get(region, [])))}"
             )
         groups = r["groups"]
         if sorted(g["vpc"] for g in groups) != sorted(vpcs) or len(
             {g["id"] for g in groups}
         ) != len(groups):
-            gaps.append(f"{region} expected one distinct default group per VPC")
+            enumeration.append(f"{region} expected one distinct default group per VPC")
         for g in groups:
             counts = [g["IpPermissions"], g["IpPermissionsEgress"]]
             require(all(type(n) is int and n >= 0 for n in counts), "invalid counts")
@@ -114,62 +178,91 @@ def evaluate(body, scope):
             rows.append(line)
             if any(counts):
                 failures.append(line)
-    status = (
-        "INCOMPLETE" if gaps else "FAIL" if failures else "PASS" if rows else "EMPTY"
-    )
-    return status, gaps, failures, rows
+    states = states_for(enumeration, reconciliation, scope, failures)
+    gaps = enumeration + reconciliation
+    return overall(gaps, failures, rows), gaps, failures, rows, states
+
+
+def states_for(enumeration, reconciliation, scope, failures):
+    """Enumeration, reconciliation and control are reported separately."""
+    complete = not enumeration
+    return {
+        "enumeration": "COMPLETE" if complete else "INCOMPLETE",
+        "reconciliation": (
+            "UNRECONCILED" if not scope else "DIFFERS" if reconciliation else "VERIFIED"
+        ),
+        "control": (
+            "NOT_EVALUATED" if not complete else "FAIL" if failures else "PASS"
+        ),
+        # The control result covers only the observed population. Assurance
+        # that the population is the right one needs a complete listing that
+        # matches the auditor's own inventory, account by account.
+        "population_assurance": (
+            "ESTABLISHED" if complete and scope and not reconciliation else "NOT_ESTABLISHED"
+        ),
+    }
 
 
 def evaluate_accounts(body, slot):
     """Recompute the organizations_accounts census and test from signed pages."""
-    gaps = list(body["gaps"])
+    enumeration, reconciliation = list(body["gaps"]), []
     organization, pages, census = body["organization"], body["pages"], body["census"]
     members = census["members"]
     for page in pages:
         require(
-            re.fullmatch("[0-9a-f]{64}", page["response_sha256"])
+            re.fullmatch("[0-9a-f]{64}", page["response_body_sha256"])
             and type(page["next_token"]) is bool,
             "invalid page record",
         )
     if [a for page in pages for a in page["accounts"]] != members:
-        gaps.append("page members differ from the census")
+        enumeration.append("page members differ from the census")
     ids = [m["id"] for m in members]
     if len(set(ids)) != len(ids):
-        gaps.append("duplicate account in the census")
+        enumeration.append("duplicate account in the census")
     terminal = (
         bool(pages)
         and pages[-1]["next_token"] is False
         and all(page["next_token"] for page in pages[:-1])
     )
     if census["complete"] is not True:
-        gaps.append("census incomplete: " + census.get("error", "no terminal page"))
+        enumeration.append("census incomplete: " + census.get("error", "no terminal page"))
     elif not terminal or "error" in census:
-        gaps.append("census marked complete without reaching the terminal page")
+        enumeration.append("census marked complete without reaching the terminal page")
     if organization["caller_role"] not in ("management", "delegated_administrator"):
-        gaps.append(
+        enumeration.append(
             "caller is not the organization management account or a delegated administrator"
         )
     if census["complete"] is True and not members:
-        gaps.append("census is empty")
+        enumeration.append("census is empty")
+    # Without an independently sourced inventory the census cannot be shown
+    # to cover the population, so the result can never be PASS.
     scope = slot.get("scope")
-    if scope is not None:
+    if not scope:
+        reconciliation.append("no independent inventory supplied")
+    else:
         names = {m["id"]: m["name"] for m in members}
         for account in sorted(set(ids) - set(scope)):
-            gaps.append(f"in census, not in independent inventory: {names[account]} {account}")
+            reconciliation.append(
+                f"in census, not in independent inventory: {names[account]} {account}"
+            )
         for account in sorted(set(scope) - set(ids)):
-            gaps.append(f"in independent inventory, not in census: {account}")
+            reconciliation.append(f"in independent inventory, not in census: {account}")
     failing = [m for m in members if m["status"] != "ACTIVE"]
     test = body["test"]
     require(test["id"] == evidence.ORG_TEST, "unreviewed test")
     if test["failing"] != failing:
-        gaps.append("signed failing list differs from the census")
-    gaps = list(dict.fromkeys(gaps))
-    status = "INCOMPLETE" if gaps else "FAIL" if failing else "PASS"
+        enumeration.append("signed failing list differs from the census")
+    enumeration = list(dict.fromkeys(enumeration))
+    gaps = enumeration + reconciliation
+    status = overall(gaps, failing)
     if test["result"] != status and not gaps:
-        gaps.append(f"signed result {test['result']} differs from recomputed {status}")
+        enumeration.append(f"signed result {test['result']} differs from recomputed {status}")
+        gaps = enumeration + reconciliation
         status = "INCOMPLETE"
+    states = states_for(enumeration, reconciliation, scope, failing)
     rows = [f"{m['name']} {m['id']} {m['status']}" for m in members]
-    return status, gaps, [f"{m['name']} {m['id']} {m['status']}" for m in failing], rows
+    failures = [f"{m['name']} {m['id']} {m['status']}" for m in failing]
+    return status, gaps, failures, rows, states
 
 
 def report_accounts(body, status, gaps, failures, rows, verbose):
@@ -204,11 +297,50 @@ def report_accounts(body, status, gaps, failures, rows, verbose):
                 "PAGE",
                 number,
                 page["request"],
-                page["response_sha256"],
+                page["response_body_sha256"],
                 len(page["accounts"]),
                 "accounts",
                 "next_token" if page["next_token"] else "terminal",
             )
+
+
+def stored_copy(directory, nonce, body):
+    """The S3 object version Object Lock retains, from the collect sidecar."""
+    if "output" not in body:
+        return None, []
+    path = Path(directory) / (nonce + SIDECAR)
+    if not path.exists():
+        return None, ["receipt bucket object version not recorded"]
+    stored = read(path)
+    require(
+        set(stored) == {"bucket", "key", "version_id"}
+        and f"s3://{stored['bucket']}/{stored['key']}" == body["output"]
+        and isinstance(stored["version_id"], str)
+        and stored["version_id"],
+        "sidecar differs from the signed output location",
+    )
+    return stored, []
+
+
+def corroborate(body):
+    name = body["function"].split(":")[6]
+    print(
+        "CORROBORATE Invoke data event with requestID",
+        body["aws_request_id"],
+        "on the qualified version ARN",
+        body["invoked_function_arn"],
+    )
+    print(
+        "CORROBORATE no",
+        "*/".join(LAMBDA_CHANGES) + "*",
+        "events on function",
+        name,
+        "between deployment and",
+        body["end"],
+    )
+
+
+SIDECAR = ".s3.json"
 
 
 def review(policy, public, directory, verbose=False):
@@ -216,12 +348,14 @@ def review(policy, public, directory, verbose=False):
     nonces = [s["nonce"] for s in slots]
     require(slots and len(nonces) == len(set(nonces)), "empty or repeated challenges")
     require(all(re.fullmatch("[a-f0-9]{64}", n) for n in nonces), "invalid challenge")
-    files = {p.stem: p for p in Path(directory).glob("*.json")}
-    require(set(files) <= set(nonces), "unscheduled receipt")
+    found = list(Path(directory).glob("*.json"))
+    files = {p.stem: p for p in found if not p.name.endswith(SIDECAR)}
+    sidecars = {p.name[: -len(SIDECAR)] for p in found if p.name.endswith(SIDECAR)}
+    require(set(files) | sidecars <= set(nonces), "unscheduled receipt")
     print("FUNCTION", policy["function"])
     if verbose:
         print("COLLECTOR SOURCE SHA-256", evidence.source_hash())
-    print("Signed snapshots only. Independently review CloudTrail, scope and time.")
+    print("NOT PROVEN BY SIGNATURE", NOT_PROVEN)
     result = 0
     for slot in slots:
         nonce = slot["nonce"]
@@ -233,16 +367,34 @@ def review(policy, public, directory, verbose=False):
         print("SIGNATURE VALID", body["procedure"], body["start"], body["end"])
         if verbose:
             print("REQUEST", body["request"], "NONCE", nonce)
+        stored, extra = stored_copy(directory, nonce, body)
+        extra += trail_gaps(policy, slot)
         if body["procedure"] == evidence.ORG_PROCEDURE:
-            status, gaps, failures, rows = evaluate_accounts(body, slot)
+            status, gaps, failures, rows, states = evaluate_accounts(body, slot)
+        else:
+            status, gaps, failures, rows, states = evaluate(body, slot.get("scope"))
+        if extra:
+            gaps, status = gaps + extra, "INCOMPLETE"
+        if body["procedure"] == evidence.ORG_PROCEDURE:
             report_accounts(body, status, gaps, failures, rows, verbose)
         else:
-            status, gaps, failures, rows = evaluate(body, slot["scope"])
             print(status, len(rows), "groups,", len(failures), "exceptions")
             for gap in gaps:
                 print("GAP", gap)
             for row in rows:
                 print("EXCEPTION" if row in failures else "OBSERVED", row)
+        print("STATES", " ".join(f"{k}={v}" for k, v in states.items()))
+        print(log_integrity(policy, body))
+        corroborate(body)
+        if stored:
+            print(
+                "RETAINED",
+                f"s3://{stored['bucket']}/{stored['key']}",
+                "version",
+                stored["version_id"],
+                "- fetch by version id; list-object-versions must show only this"
+                " version and no delete markers",
+            )
         if status != "PASS":
             result = 1
     return result
@@ -258,8 +410,9 @@ def collect(policy, nonce, directory):
     require(procedure in evidence.PROCEDURES, "unknown procedure")
     require(re.fullmatch("[a-f0-9]{64}", nonce), "invalid challenge")
     target = Path(directory) / (nonce + ".json")
+    sidecar = Path(directory) / (nonce + SIDECAR)
     require(
-        target.parent.is_dir() and not target.exists(),
+        target.parent.is_dir() and not target.exists() and not sidecar.exists(),
         "missing directory or used challenge",
     )
     arn = policy["function"]
@@ -288,9 +441,22 @@ def collect(policy, nonce, directory):
         "invocation failed or changed version",
     )
     receipt = json.loads(reply["Payload"].read(), object_pairs_hook=unique)
+    stored = receipt.pop("s3", None)
     require(receipt["body"]["nonce"] == nonce, "unexpected response")
+    require(
+        ("output" in receipt["body"]) == (stored is not None),
+        "receipt bucket version missing from the response",
+    )
     with target.open("xb") as out:
         out.write(evidence.encode(receipt))
+    if stored is not None:
+        require(
+            f"s3://{stored['bucket']}/{stored['key']}" == receipt["body"]["output"]
+            and stored.get("version_id"),
+            "unexpected receipt location",
+        )
+        with sidecar.open("xb") as out:
+            out.write(evidence.encode(stored))
 
 
 def main():

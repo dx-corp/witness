@@ -142,6 +142,8 @@ impl Statement {
 pub struct Collected {
     pub predicate: Census,
     pub ids: Vec<String>,
+    pub names: BTreeMap<String, String>,
+    pub states: BTreeMap<String, String>,
 }
 impl Collected {
     pub fn new(
@@ -152,6 +154,8 @@ impl Collected {
     ) -> anyhow::Result<Self> {
         Ok(Self {
             ids: vec![],
+            names: BTreeMap::new(),
+            states: BTreeMap::new(),
             predicate: Census {
                 challenge: None,
                 source: Source {

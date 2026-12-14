@@ -13,10 +13,12 @@ pub fn entries(directory: &Path) -> Result<Vec<Entry>> {
         if !entry.file_name().to_string_lossy().ends_with(".dsse.json") {
             continue;
         }
-        ensure!(
-            entry.file_type()?.is_file(),
-            "chain envelope must be a regular file"
-        );
+        #[expect(
+            clippy::filetype_is_file,
+            reason = "chain envelopes must reject symlinks, pipes and other non-regular files"
+        )]
+        let regular = entry.file_type()?.is_file();
+        ensure!(regular, "chain envelope must be a regular file");
         let bytes = fs::read(entry.path())?;
         let statement = serde_json::from_slice::<Envelope>(&bytes)?.observation()?;
         let time = time::OffsetDateTime::parse(

@@ -64,7 +64,7 @@ async fn get(
     }
     bail!("rate limit retry exhausted")
 }
-/// Testable transport boundary. CLI always supplies https://api.github.com/.
+/// The CLI always supplies <https://api.github.com/>. Tests can supply a local server.
 /// All authenticated next-page URLs must retain this exact origin; redirects are disabled.
 pub async fn census(base: Url, org: &str, token: &str) -> Result<Collected> {
     ensure!(

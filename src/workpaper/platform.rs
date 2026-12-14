@@ -1,5 +1,8 @@
 //! Authenticate the platform roster separately from the company's census.
-use super::{TestContext, archive, instant};
+use super::{
+    archive,
+    rows::{TestContext, instant},
+};
 use crate::{assurance, cli::PlatformTrust, digest, output};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;

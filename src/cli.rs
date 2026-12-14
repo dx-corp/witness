@@ -118,7 +118,7 @@ pub struct PlatformTrust {
     /// SHA-256 of the exact census file reviewed, kept separately from the ZIP.
     #[arg(long, requires_all = ["platform_key", "record_id"])]
     pub(crate) census_sha256: Option<String>,
-    /// Expected sha256:<hex> ID of the signed platform record reviewed with this census.
+    /// Expected `sha256:<hex>` ID of the signed platform record reviewed with this census.
     #[arg(long, requires_all = ["platform_key", "census_sha256"])]
     pub(crate) record_id: Option<String>,
     /// Require the auditor's original request code in the signed census.

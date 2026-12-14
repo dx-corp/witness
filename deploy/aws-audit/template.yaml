@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: '2010-09-09'
-Description: One customer-operated default security group observation in a single AWS account
+Description: Customer-operated signed AWS observations (default security groups, AWS Organizations account census)
 Parameters:
   ArtifactBucket:
     Type: String
@@ -7,7 +7,39 @@ Parameters:
     Type: String
   CodeDigest:
     Type: String
+  OutputRetentionDays:
+    Type: Number
+    Default: 0
+    MinValue: 0
+    Description: >-
+      Days each signed receipt is retained under S3 Object Lock in COMPLIANCE
+      mode. 0 creates no output bucket. COMPLIANCE retention cannot be shortened
+      or removed by any user, including the account root, until it expires.
+Conditions:
+  Output: !Not [!Equals [!Ref OutputRetentionDays, 0]]
 Resources:
+  Receipts:
+    Type: AWS::S3::Bucket
+    Condition: Output
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      ObjectLockEnabled: true
+      ObjectLockConfiguration:
+        ObjectLockEnabled: Enabled
+        Rule:
+          DefaultRetention:
+            Mode: COMPLIANCE
+            Days: !Ref OutputRetentionDays
+      VersioningConfiguration: {Status: Enabled}
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
   Logs:
     Type: AWS::S3::Bucket
     DeletionPolicy: Retain
@@ -51,12 +83,22 @@ Resources:
       IsMultiRegionTrail: true
       IncludeGlobalServiceEvents: true
       EnableLogFileValidation: true
+      # Management events (ReadWriteType All) record Lambda control-plane calls
+      # such as UpdateFunctionCode, UpdateFunctionConfiguration, PublishVersion,
+      # AddPermission and DeleteFunction, plus IAM, KMS, CloudTrail and S3
+      # bucket changes. Data events record every Invoke of the collector and,
+      # when enabled, every write to the receipt bucket.
       EventSelectors:
         - IncludeManagementEvents: true
           ReadWriteType: All
           DataResources:
             - Type: AWS::Lambda::Function
               Values: [!GetAtt Collector.Arn]
+            - !If
+              - Output
+              - Type: AWS::S3::Object
+                Values: [!Sub '${Receipts.Arn}/']
+              - !Ref AWS::NoValue
   SigningKey:
     Type: AWS::KMS::Key
     DeletionPolicy: Retain
@@ -96,6 +138,23 @@ Resources:
               - Effect: Allow
                 Action: [ec2:DescribeRegions, ec2:DescribeVpcs, ec2:DescribeSecurityGroups]
                 Resource: '*'
+              # Read only. Works from the management account or a delegated
+              # administrator; anywhere else the receipt records a gap.
+              - Effect: Allow
+                Action: [organizations:DescribeOrganization, organizations:ListAccounts]
+                Resource: '*'
+  Store:
+    Type: AWS::IAM::Policy
+    Condition: Output
+    Properties:
+      Roles: [!Ref Role]
+      PolicyName: Store
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: s3:PutObject
+            Resource: !Sub ${Receipts.Arn}/receipts/*
   Sign:
     Type: AWS::IAM::Policy
     Properties:
@@ -121,6 +180,7 @@ Resources:
       Environment:
         Variables:
           KEY_ARN: !GetAtt SigningKey.Arn
+          OUTPUT_BUCKET: !If [Output, !Ref Receipts, '']
       Code:
         S3Bucket: !Ref ArtifactBucket
         S3Key: !Ref ArtifactKey
@@ -137,3 +197,6 @@ Outputs:
     Value: !GetAtt SigningKey.Arn
   TrailArn:
     Value: !GetAtt Trail.Arn
+  ReceiptBucket:
+    Condition: Output
+    Value: !Ref Receipts

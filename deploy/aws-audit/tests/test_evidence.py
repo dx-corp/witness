@@ -31,7 +31,7 @@ class TestPackage(unittest.TestCase):
                 )
 
 
-class TestEvidence(unittest.TestCase):
+class Harness:
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -132,6 +132,8 @@ class TestEvidence(unittest.TestCase):
             status = workpaper.review(self.policy, self.public, self.path)
         return status, output.getvalue()
 
+
+class TestEvidence(Harness, unittest.TestCase):
     def test_replay_offline(self):
         receipt = self.run_once()
         self.assertEqual(self.review(receipt)[0], 0)
@@ -247,3 +249,197 @@ class TestEvidence(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "deployment"):
                 workpaper.collect(self.policy, self.slot["nonce"], self.path)
             api.invoke.assert_called_once()
+
+
+class AccessDenied(Exception):
+    response = {"Error": {"Code": "AccessDeniedException", "Message": "private"}}
+
+
+def account(ident, name, status="ACTIVE"):
+    return {"Id": ident, "Name": name, "Status": status, "Email": name + "@example.com"}
+
+
+class TestOrganizationsAccounts(Harness, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.slot["procedure"] = "organizations_accounts"
+        del self.slot["scope"]
+        self.management = "111111111111"
+        self.denied = False
+        self.stored = []
+        # Three pages: two members, an empty page that still has a cursor, a last member.
+        self.account_pages = [
+            ([account("111111111111", "Management"), account("222222222222", "Production")], "t1"),
+            ([], "t2"),
+            ([account("333333333333", "Staging")], None),
+        ]
+
+    def describe_organization(self):
+        return {"Organization": {"Id": "o-example", "MasterAccountId": self.management}}
+
+    def list_accounts(self, **kwargs):
+        if self.denied:
+            raise AccessDenied("private")
+        index = {None: 0, "t1": 1, "t2": 2}[kwargs.get("NextToken")]
+        accounts, token = self.account_pages[index]
+        page = dict(META, Accounts=accounts)
+        if token is not None:
+            page["NextToken"] = token
+        return page
+
+    def put_object(self, **kwargs):
+        self.stored.append(kwargs)
+
+    def run_once(self, output=None):
+        with patch.object(evidence, "now", return_value="2026-01-01T01:00:00+00:00"):
+            return evidence.execute(
+                {"nonce": self.slot["nonce"], "procedure": "organizations_accounts"},
+                self.context,
+                lambda *a, **kw: self,
+                "test",
+                output,
+            )
+
+    def review(self, receipt, verbose=False):
+        (self.path / ("a" * 64 + ".json")).write_text(json.dumps(receipt))
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            status = workpaper.review(self.policy, self.public, self.path, verbose)
+        return status, output.getvalue()
+
+    def test_happy_path(self):
+        receipt = self.run_once(output="evidence-bucket")
+        body = receipt["body"]
+        self.assertEqual(body["procedure"], "aws.organizations.accounts/v1")
+        self.assertEqual(body["test"], {"id": "all_accounts_active", "result": "PASS", "failing": []})
+        self.assertTrue(body["census"]["complete"])
+        self.assertEqual([p["next_token"] for p in body["pages"]], [True, True, False])
+        self.assertEqual(body["organization"]["caller_role"], "management")
+        self.assertNotIn("Email", json.dumps(body["census"]))
+        self.assertEqual(
+            body["output"], "s3://evidence-bucket/receipts/organizations_accounts/" + "a" * 64 + ".json"
+        )
+        self.assertEqual(self.stored[0]["Body"], evidence.encode(receipt))
+        self.assertEqual(self.stored[0]["IfNoneMatch"], "*")
+        status, report = self.review(receipt)
+        self.assertEqual(status, 0, report)
+        self.assertIn("TEST all_accounts_active PASS - 3 accounts", report)
+        self.assertIn("ACCOUNT Production 222222222222 ACTIVE", report)
+        self.assertNotIn(body["pages"][0]["response_sha256"], report)
+        verbose = self.review(receipt, verbose=True)[1]
+        self.assertIn(body["pages"][0]["response_sha256"], verbose)
+
+    def test_suspended_account_fails_by_name(self):
+        self.account_pages[2] = ([account("333333333333", "George", "SUSPENDED")], None)
+        receipt = self.run_once()
+        self.assertEqual(receipt["body"]["test"]["result"], "FAIL")
+        self.assertEqual(
+            receipt["body"]["test"]["failing"],
+            [{"id": "333333333333", "name": "George", "status": "SUSPENDED"}],
+        )
+        status, report = self.review(receipt)
+        self.assertEqual(status, 1)
+        self.assertIn("EXCEPTION George 333333333333 SUSPENDED", report)
+
+    def test_independent_inventory_difference(self):
+        self.slot["scope"] = ["111111111111", "222222222222", "333333333333", "444444444444"]
+        status, report = self.review(self.run_once())
+        self.assertEqual(status, 1)
+        self.assertIn("in independent inventory, not in census: 444444444444", report)
+
+    def test_tampered_page_hash(self):
+        receipt = self.run_once()
+        receipt["body"]["pages"][1]["response_sha256"] = "0" * 64
+        with self.assertRaisesRegex(ValueError, "invalid signature"):
+            self.review(receipt)
+
+    def test_tampered_page_members(self):
+        receipt = self.run_once()
+        receipt["body"]["pages"][0]["accounts"].pop()
+        with self.assertRaisesRegex(ValueError, "invalid signature"):
+            self.review(receipt)
+
+    def test_challenge_mismatch(self):
+        receipt = self.run_once()
+        with self.assertRaisesRegex(ValueError, "challenge mismatch"):
+            workpaper.verify(receipt, self.policy, self.public, dict(self.slot, nonce="b" * 64))
+
+    def test_wrong_procedure_slot(self):
+        receipt = self.run_once()
+        self.slot["procedure"] = "default_group"
+        with self.assertRaisesRegex(ValueError, "unreviewed procedure"):
+            self.review(receipt)
+
+    def test_stale_collector_digest(self):
+        with patch.object(evidence, "source_hash", return_value="0" * 64):
+            receipt = self.run_once()
+        with self.assertRaisesRegex(ValueError, "unreviewed procedure"):
+            self.review(receipt)
+
+    def test_repeated_cursor_is_incomplete(self):
+        self.account_pages[1] = ([], "t1")
+        receipt = self.run_once()
+        census = receipt["body"]["census"]
+        self.assertFalse(census["complete"])
+        self.assertEqual(census["error"], "repeated cursor")
+        self.assertEqual(receipt["body"]["test"]["result"], "INCOMPLETE")
+        status, report = self.review(receipt)
+        self.assertEqual(status, 1)
+        self.assertIn("GAP census incomplete: repeated cursor", report)
+
+    def test_member_account_is_a_gap(self):
+        self.management = "999999999999"
+        self.denied = True
+        receipt = self.run_once()
+        body = receipt["body"]
+        self.assertEqual(body["organization"]["caller_role"], "member")
+        self.assertEqual(body["test"]["result"], "INCOMPLETE")
+        status, report = self.review(receipt)
+        self.assertEqual(status, 1)
+        self.assertIn("TEST all_accounts_active INCOMPLETE", report)
+        self.assertIn("GAP caller is not the organization management account", report)
+        self.assertNotIn("private", report)
+
+    def test_delegated_administrator(self):
+        self.management = "999999999999"
+        receipt = self.run_once()
+        self.assertEqual(receipt["body"]["organization"]["caller_role"], "delegated_administrator")
+        self.assertEqual(self.review(receipt)[0], 0)
+
+    def test_unknown_procedure(self):
+        with self.assertRaisesRegex(ValueError, "known procedure"):
+            evidence.execute(
+                {"nonce": "a" * 64, "procedure": "anything"},
+                self.context,
+                lambda *a, **kw: self,
+                "test",
+            )
+
+    def test_collect_sends_procedure(self):
+        import base64
+        import hashlib
+        from unittest.mock import Mock
+
+        api = Mock()
+        api.get_function_configuration.return_value = {
+            "CodeSha256": base64.b64encode(hashlib.sha256(workpaper.package()).digest()).decode(),
+            "FunctionArn": ARN,
+            "Version": "1",
+            "Handler": "evidence.handler",
+        }
+        api.invoke.return_value = {
+            "ExecutedVersion": "1",
+            "Payload": io.BytesIO(evidence.encode(self.run_once())),
+        }
+        with patch.dict(
+            "sys.modules",
+            {
+                "boto3": SimpleNamespace(client=lambda *a, **kw: api),
+                "botocore.config": SimpleNamespace(Config=Mock()),
+            },
+        ):
+            workpaper.collect(self.policy, self.slot["nonce"], self.path)
+        sent = json.loads(api.invoke.call_args.kwargs["Payload"])
+        self.assertEqual(sent, {"nonce": "a" * 64, "procedure": "organizations_accounts"})
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(workpaper.review(self.policy, self.public, self.path), 0)

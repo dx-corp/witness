@@ -2,11 +2,13 @@
 
 `witness` lets an auditor check which GitHub repositories, AWS users or AWS accounts a company says it found. The company collects and signs its list. The auditor can check the signature and reproduce a repository comparison from a downloaded Deixic control workpaper on their own computer.
 
-## Review evidence without a terminal
+## Open an assigned audit
 
-[Download Witness Reader](https://github.com/dx-corp/witness/raw/refs/heads/main/deploy/reader/reader.html) and open the saved HTML file in a current browser. Try the built-in example or [follow the guide](https://github.com/dx-corp/witness/blob/main/deploy/reader/READER.md). Obtain the reader and signer information separately from the returned evidence.
+[Sign in to Witness](https://app.deixic.com/witness) with the identity invited to the audit. Choose the engagement and open **Controls → Control testing**. Select a control to download its report or the complete workpaper ZIP. Open the HTML report in a browser to print or save as PDF.
 
-Request and review AWS default security groups, compare a signed GitHub census with a repository list, or check employee departures against access exports from multiple systems. The reader checks files locally. Print a workpaper, export the rows, or save reviewer notes. The CLI below remains the collection tool for GitHub and supports the separate Deixic control workpaper ZIP.
+Use **Review with my agent** on an assigned control to connect your agent through Deixic. Sign in as the invited auditor in the agent. The engagement assignment and the client's sharing settings determine the records available. Check discrepancies and request supporting evidence in the same audit. The command-line tools below are optional for collection and independent checks.
+
+For the AWS default security group procedure, [review the collector and verification instructions](deploy/aws-audit/README.md). Its signed receipts use a separate format. The control report does not verify or import these receipts.
 
 ## Install
 

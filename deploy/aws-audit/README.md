@@ -5,8 +5,6 @@ An auditor can check the signed result without AWS credentials or Deixic.
 This companion to Witness uses a separate receipt format. Do not use the
 Witness census verifier for these receipts.
 
-For a browser workpaper, open [Witness Reader](reader.html) and select **Review an existing AWS observation** with your retained policy, trusted key and original receipts. The [reader guide](READER.md) also covers new requests, company signatures and scheduled windows.
-
 ## Procedure
 
 Read [the complete Lambda source](runner/evidence.py). Starting from the

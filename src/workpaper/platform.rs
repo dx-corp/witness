@@ -110,6 +110,13 @@ pub(super) fn check(
             required(&trust.workspace_id)?,
         ),
     )?;
+    ensure!(
+        trust
+            .record_id
+            .as_ref()
+            .is_none_or(|id| id == &verified.record_id),
+        "platform record differs from the one reviewed"
+    );
     let record: Record = serde_json::from_value(value).context("invalid signed test record")?;
     let [test] = record.tests;
     ensure!(

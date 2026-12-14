@@ -2,8 +2,6 @@
 
 `witness` lets an auditor check which GitHub repositories, AWS users or AWS accounts a company says it found. The company collects and signs its list. The auditor can check the signature and reproduce a repository comparison from a downloaded Deixic control workpaper on their own computer.
 
-It takes about five minutes on each side.
-
 ## Review evidence without a terminal
 
 [Download Witness Reader](https://github.com/dx-corp/witness/raw/refs/heads/main/deploy/reader/reader.html) and open the saved HTML file in a current browser. Try the built-in example or [follow the guide](https://github.com/dx-corp/witness/blob/main/deploy/reader/READER.md). Obtain the reader and signer information separately from the returned evidence.
@@ -28,25 +26,33 @@ To check it worked, run `witness --version`.
 
 ## If you are the company being audited
 
-**1. Get a GitHub token.** If you use the GitHub CLI, run `gh auth token`. Otherwise [create a token](https://github.com/settings/personal-access-tokens/new) with **Resource owner** set to your organization and **Repository access** set to *All repositories*. Leave the permissions as they are. `witness` only reads; it never changes anything in GitHub.
+**1. Confirm the request and the organization.** Use a dedicated, read-only GitHub token approved for that organization. Load it as `GITHUB_TOKEN` with your usual secret manager. Keep it out of shell history, the audit request, and the evidence folder. If it only sees some repositories, tell the auditor.
 
-**2. Run these three lines,** with your token and your GitHub organization's name:
+**2. Collect the requested list.** Set `GITHUB_ORG` to your organization's name. For a new request, set `REQUEST_CODE` to the 64 lowercase hexadecimal characters after `--challenge` in your auditor's request. This code is public and will appear in the signed statement. Never put a credential there.
+
+Create your signing key once, or reuse the existing key your auditor trusts. Keep it outside the evidence folder.
 
 ```sh
 witness keygen ed25519 --out company.key > public-key.txt
-export GITHUB_TOKEN=your-token
-witness census github --org your-org --signer ed25519:company.key --out evidence
 ```
 
-On Windows, write the middle line as `$env:GITHUB_TOKEN="your-token"`.
+Run the collection into a new folder. For an ordinary collection without a code, omit the entire `--challenge` option and its value.
 
-**3. Share the results:**
+```sh
+witness census github --org "$GITHUB_ORG" --signer ed25519:company.key --out evidence --challenge "$REQUEST_CODE"
+```
 
-- Attach the **`evidence`** folder to your auditor's request in Deixic.
-- Send **`public-key.txt`** to your auditor separately, for example by email. Sending it a different way stops anyone from swapping in a fake list.
-- Keep **`company.key`** private, and keep it for next year.
+For a historical request, provide the original files from the requested period. Running the command today collects today's list.
+
+**3. Share the results.**
+
+- Attach the original files from **`evidence/`** to the auditor's request in Deixic.
+- Confirm **`public-key.txt`** with the auditor through a separately trusted channel.
+- Keep **`company.key`** private and store it securely.
 
 ## If you are the auditor
+
+For an open audit, choose **Request a new collection** in **Compare with Witness** when available. It drafts a request with a fresh random code. You can also generate one with `openssl rand -hex 32`. Keep a copy in your engagement records and ask the company to pass it to Witness. Add `--challenge "$REQUEST_CODE"` to `witness verify` or `witness reconcile --workpaper` using the value from your original request. A match rules out reuse of a statement signed before the unpredictable code was disclosed. The signer could still sign older data. Historical censuses without a request code remain usable for historical comparisons.
 
 ### Check a GitHub control workpaper
 
@@ -63,7 +69,9 @@ witness reconcile --census evidence --workpaper control-workpaper.zip \
   --audit-revision "$AUDIT_REVISION" --scope-revision "$SCOPE_REVISION"
 ```
 
-The platform signs its retained test list at the same UTC second. The company signs its account of GitHub and the observation time. Neither signature proves which repositories GitHub actually returned. The two revision flags are optional. Pin them when the engagement requires a specific revision. If the platform signature is absent or either check fails, the command exits 2 without printing a comparison.
+The platform signs the retained list selected at the same UTC second. The company signs its account of GitHub and the observation time. Neither signature proves which repositories GitHub actually returned. The two revision flags are optional. Pin them when the engagement requires a specific revision. If the platform signature is absent or either check fails, the command exits 2 without printing a comparison.
+
+If the app offers **Verify test signature**, confirm the platform key and version there. Open **Verify offline**, choose **Copy verification command** and keep the command separately from the ZIP. Check the audit identifiers against your own records. To build the command by hand, start with the command above. Add `--census-sha256 "$CENSUS_SHA256" --record-id "$RECORD_ID"` together to require the exact signed pair you saw. This detects substitution of a different, genuinely signed record from the same engagement. A pair of fingerprints copied from a replacement archive offers no such protection.
 
 For an older workpaper or a review of the company's signature alone, the following command checks the ZIP's internal consistency and leaves the test list unauthenticated.
 
@@ -97,7 +105,7 @@ Continue only if you see `valid signature and members digest`. Use the name of t
 witness reconcile --census evidence --population test-repositories.txt
 ```
 
-`--population` only compares sets. The line `witnessed 167 · in population 167 · matched 167` means the names match. Check any differences listed below it and confirm the scope of both lists.
+`--population` only compares sets. When all three counts match, the names match. Check any differences listed below it and confirm the scope of both lists.
 
 ### Check a signed assurance record
 

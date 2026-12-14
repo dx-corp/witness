@@ -13,6 +13,7 @@ use zip::ZipArchive;
 
 const MIB: u64 = 1024 * 1024;
 const MAX_BYTES: u64 = 256 * MIB;
+pub(super) const SIDECAR: &str = "test-repositories.assurance.json";
 const SUMS: &str = "WORKPAPER-SHA256SUMS";
 
 #[derive(Deserialize)]
@@ -20,6 +21,19 @@ const SUMS: &str = "WORKPAPER-SHA256SUMS";
 pub(super) struct Index {
     pub audit_id: String,
     pub control_id: String,
+    pub audit_revision: Option<String>,
+    pub scope_revision: Option<String>,
+    pub witness: Option<Binding>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Binding {
+    pub test_object_id: String,
+    pub test_key: String,
+    pub record_id: String,
+    pub assurance: String,
+    pub members: String,
 }
 
 #[derive(Deserialize)]
@@ -32,6 +46,7 @@ pub(super) struct Download {
     pub index: Index,
     pub rows: Vec<u8>,
     pub repositories: Vec<u8>,
+    pub sidecar: Option<Vec<u8>>,
 }
 
 pub(super) fn read(path: &Path) -> Result<Download> {
@@ -73,7 +88,7 @@ pub(super) fn read(path: &Path) -> Result<Download> {
             .context("expanded workpaper exceeds 256 MiB")?;
         let limit = match name.as_str() {
             SUMS => MIB,
-            "workpaper.csv" => 32 * MIB,
+            "workpaper.csv" | SIDECAR => 32 * MIB,
             "control-index.json" | "manifest.json" | "test-repositories.txt" => 8 * MIB,
             _ => 0,
         };
@@ -137,5 +152,6 @@ pub(super) fn read(path: &Path) -> Result<Download> {
         index,
         rows,
         repositories,
+        sidecar: files.remove(SIDECAR),
     })
 }

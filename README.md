@@ -46,7 +46,20 @@ On Windows, write the middle line as `$env:GITHUB_TOKEN="your-token"`.
 
 1. Ask the company for its original `.dsse.json` and `.members.txt` files. Keep just that pair together in `evidence/`. Confirm the company's public key through a separate trusted channel and save it as `public-key.txt`.
 2. In Deixic, open the audit and choose **Controls → Control testing → Population**. On a GitHub repository test, choose **Compare with Witness**. After comparing the files, download the control workpaper ZIP and save it as `control-workpaper.zip` beside `evidence/`.
-3. With a build that lists `--workpaper` in `witness reconcile --help`, run this offline. Keep the ZIP intact.
+3. Keep the ZIP intact. For a test with a platform signature, obtain the platform's RSA public key in DER format and its immutable key version independently. Save the key as `audit-key.der`. Set the variables below from your engagement records. The organization and workspace IDs identify the platform tenant. The test ID is the test object ID.
+4. With a build that lists `--platform-key` in `witness reconcile --help`, check both signatures offline.
+
+```sh
+witness reconcile --census evidence --workpaper control-workpaper.zip \
+  --public-key public-key.txt --platform-key audit-key.der \
+  --key-version "$KEY_VERSION" --organization-id "$ORGANIZATION_ID" --workspace-id "$WORKSPACE_ID" \
+  --audit-id "$AUDIT_ID" --control-id "$CONTROL_ID" --test-id "$TEST_ID" \
+  --audit-revision "$AUDIT_REVISION" --scope-revision "$SCOPE_REVISION"
+```
+
+The platform signs its retained test list at the same UTC second. The company signs its account of GitHub and the observation time. Neither signature proves which repositories GitHub actually returned. The two revision flags are optional. Pin them when the engagement requires a specific revision. If the platform signature is absent or either check fails, the command exits 2 without printing a comparison.
+
+For an older workpaper or a review of the company's signature alone, the following command checks the ZIP's internal consistency and leaves the test list unauthenticated.
 
 ```sh
 witness reconcile --census evidence --workpaper control-workpaper.zip --public-key public-key.txt
@@ -60,7 +73,7 @@ The report identifies the audit, control and test, then shows which names appear
 | 1 | The comparison reproduced. Review the differences or ask why the census was incomplete. |
 | 2 | The check failed. Confirm the key, original files and workpaper belong together before relying on the report. |
 
-The company's key authenticates the census. Anyone who can edit the ZIP can also update its checksums. [What gets checked](docs/reference.md#control-workpaper-zip).
+The platform signature covers the selected names and the signed record. Anyone who can edit the ZIP can update its checksums or remove a signature. Always require `--platform-key` when you need both signatures. [What gets checked](docs/reference.md#control-workpaper-zip).
 
 ### Compare a plain list or CSV
 

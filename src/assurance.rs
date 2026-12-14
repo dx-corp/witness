@@ -95,6 +95,24 @@ pub fn verify_assurance<R: Read>(
     expected_key_version: &str,
     expected_tenant: (&str, &str),
 ) -> Result<VerifiedAssurance> {
+    verify_assurance_record(
+        sidecar_bytes,
+        members,
+        public_key_der,
+        expected_key_version,
+        expected_tenant,
+    )
+    .map(|(verified, _)| verified)
+}
+
+/// Hand the workpaper verifier only the already authenticated canonical record.
+pub(crate) fn verify_assurance_record(
+    sidecar_bytes: &[u8],
+    members: impl Read,
+    public_key_der: &[u8],
+    expected_key_version: &str,
+    expected_tenant: (&str, &str),
+) -> Result<(VerifiedAssurance, serde_json::Value)> {
     ensure!(
         sidecar_bytes.len() <= MAX_SIDECAR_BYTES,
         "assurance sidecar exceeds the {MAX_SIDECAR_BYTES}-byte input limit"
@@ -154,12 +172,15 @@ pub fn verify_assurance<R: Read>(
         "signed observation does not commit to recordJson"
     );
 
-    Ok(VerifiedAssurance {
-        record_id,
-        witness_members_sha256: members_digest,
-        members_bytes,
-        audit_log_reason: verified.audit_log_reason,
-    })
+    Ok((
+        VerifiedAssurance {
+            record_id,
+            witness_members_sha256: members_digest,
+            members_bytes,
+            audit_log_reason: verified.audit_log_reason,
+        },
+        record,
+    ))
 }
 
 fn verify_observation_inner(

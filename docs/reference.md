@@ -80,9 +80,17 @@ The command performs four checks locally.
 3. Check the four recorded SHA-256 values against the DER public key (SubjectPublicKeyInfo), original envelope bytes, members and `test-repositories.txt`. Recompute the intersection and both ordered lists of differences. Compare the counts, names, listing status and visibility with the recorded rows.
 4. Print the report to standard output only after these checks pass. Exit 0 means equal names and a complete assertion, 1 means different names or an incomplete assertion, and 2 means an input or verification error. A zero exit can still carry unknown visibility.
 
-The ZIP and its labels are unsigned inputs to this check. The comparison can be reproduced even if someone rewrites the test list, notes and hashes together. Check the audit, control, test and date against your own records. Free-text notes, attached documents and other tests are outside this comparison. Use `verify-assurance` separately for a signed assurance record. Neither check establishes full-period coverage.
+Without the additional platform trust arguments, the ZIP and its labels remain unsigned inputs. The comparison can reproduce even if someone rewrites the test list, notes and hashes together.
 
-The `zip` reader accepts stored and Deflate entries without extracting or executing attachments. Limits are 4,096 entries, 256 MiB each for archive and total expanded size, 32 MiB for the CSV, 8 MiB each for the manifest, index and repository lists, 1 MiB each for checksums and envelope, and 2 KiB for the key file. For a larger download, use the separate verification and text-list commands. Those commands leave the ZIP and recorded comparison unchecked.
+### Require both signatures
+
+Use the [two-key command](../README.md#check-a-github-control-workpaper) for the signed control workpaper. Supply `--platform-key` (trusted RSA-3072 public key in DER SubjectPublicKeyInfo format), `--key-version`, `--organization-id`, `--workspace-id`, `--audit-id`, `--control-id` and `--test-id`. Get those identifiers from the engagement independently of the ZIP. An optional `--audit-revision` or `--scope-revision` pins that revision. Without a pin, earlier genuine revisions can verify.
+
+Witness requires the exact `test-repositories.assurance.json` entry and checks its signed commitment and `test-repositories.txt` using the same verifier as `verify-assurance`. It checks the tenant, signing key version, audit, control, test object, test key, revisions, GitHub organization, count, observation cutoff and signed period against the original census and the workpaper. The period in an ongoing workpaper can end earlier than the signed engagement. One or more completed, fully selected GitHub repository runs must cover the recorded roster at the cutoff. The report counts runs with both a reported collection time and receipt hash. Witness does not retrieve or independently authenticate those provider receipts.
+
+Missing signatures, mismatched context and partial trust arguments fail before the report is printed. The signatures cover the company's statement and the platform's retained roster separately. Free-text notes, attached documents, test outcomes and other tests remain outside this verification. Neither signature proves the source returned every repository, the reported time is correct or the engagement has full-period coverage.
+
+The `zip` reader accepts stored and Deflate entries without extracting or executing attachments. Limits are 4,096 entries, 256 MiB each for archive and total expanded size, 32 MiB each for the CSV and test signature file, 8 MiB each for the manifest, index and repository lists, 1 MiB each for checksums and envelope, and 2 KiB for the key file. For a larger download, use the separate verification and text-list commands. Those commands leave the ZIP and recorded comparison unchecked.
 
 ## Format and limits
 

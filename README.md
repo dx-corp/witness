@@ -1,6 +1,6 @@
 # witness
 
-`witness` lets an auditor check a company's list of systems (every GitHub repository, every AWS account) without trusting anyone in between. The company pulls the list straight from GitHub or AWS and signs it. The auditor checks the signature and compares the list with the population in Deixic, on their own computer.
+`witness` lets an auditor check which GitHub repositories, AWS users or AWS accounts a company says it found. The company collects and signs its list. The auditor can check the signature and reproduce a repository comparison from a downloaded Deixic control workpaper on their own computer.
 
 It takes about five minutes on each side.
 
@@ -42,25 +42,45 @@ On Windows, write the middle line as `$env:GITHUB_TOKEN="your-token"`.
 
 ## If you are the auditor
 
-**1. Download the population from Deixic.** Open the audit, go to **Controls**, open the control that covers these systems, and in **Records** click **Export loaded records (CSV)**.
+### Check a GitHub control workpaper
 
-**2. Put three things in one folder:** the company's `evidence` folder, their `public-key.txt`, and the CSV you downloaded. Open Terminal (or PowerShell) in that folder.
+1. Ask the company for its original `.dsse.json` and `.members.txt` files. Keep just that pair together in `evidence/`. Confirm the company's public key through a separate trusted channel and save it as `public-key.txt`.
+2. In Deixic, open the audit and choose **Controls → Control testing → Population**. On a GitHub repository test, choose **Compare with Witness**. After comparing the files, download the control workpaper ZIP and save it as `control-workpaper.zip` beside `evidence/`.
+3. With a build that lists `--workpaper` in `witness reconcile --help`, run this offline. Keep the ZIP intact.
 
-**3. Check the signature:**
+```sh
+witness reconcile --census evidence --workpaper control-workpaper.zip --public-key public-key.txt
+```
+
+The report identifies the audit, control and test, then shows which names appear **Only in Witness** and **Only in the test**. Two lists of the same size can contain different repositories. To save the report, append `> comparison.txt` and keep it with the workpaper. It contains repository names.
+
+| Exit | What to do |
+| --- | --- |
+| 0 | The recorded comparison reproduced, names match and the signer marked the census complete. Check the visibility warning even on a match. |
+| 1 | The comparison reproduced. Review the differences or ask why the census was incomplete. |
+| 2 | The check failed. Confirm the key, original files and workpaper belong together before relying on the report. |
+
+The company's key authenticates the census. Anyone who can edit the ZIP can also update its checksums. [What gets checked](docs/reference.md#control-workpaper-zip).
+
+### Compare a plain list or CSV
+
+For earlier versions, choose **Verify offline → Download test list** in the comparison and use `test-repositories.txt` below. To compare the records currently loaded instead, use **Export loaded records (CSV)** in **Records**. This export can cover a different set or time.
+
+Keep the download beside `evidence/` and `public-key.txt`. Check the signature first.
 
 ```sh
 witness verify evidence --public-key public-key.txt
 ```
 
-`valid signature and members digest` means the company signed this exact list and nobody changed it afterwards. Anything else: stop and ask the company.
-
-**4. Compare it with Deixic,** using your CSV's file name:
+Continue only if you see `valid signature and members digest`. Use the name of the file you downloaded.
 
 ```sh
-witness reconcile --census evidence --population your-download.csv
+witness reconcile --census evidence --population test-repositories.txt
 ```
 
-You'll see a line like `witnessed 167 · in population 167 · matched 167`. If the numbers match, you're done. If not, every item that appears on only one side is listed below that line. Each one is a question for the company.
+`--population` only compares sets. The line `witnessed 167 · in population 167 · matched 167` means the names match. Check any differences listed below it and confirm the scope of both lists.
+
+### Check a signed assurance record
 
 For a signed population download, verify its `.assurance.json` sidecar and the exact `.members.txt` bytes with the issuer's trusted KMS public key and scope:
 
@@ -75,8 +95,7 @@ This check is offline. Obtain the DER key, key version, organization ID, and wor
 
 ## What it proves
 
-- **Proves:** the company's key signed this list, and the list Deixic tested matches what the company's own read of GitHub found.
-- **Doesn't prove:** that the company's token could see everything, or that any control works. `witness` compares lists; it doesn't give a compliance opinion.
+The signature ties the reported list, source and time to the supplied key. A match applies to the files you checked. Witness cannot independently establish what the source returned, the observation time, whether the token saw everything or whether a control worked.
 
 ## More
 

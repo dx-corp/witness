@@ -65,6 +65,25 @@ The verifier checks the sidecar and record schemas, the record ID over the exact
 
 `complete` describes successful traversal with no known visibility shortfall. `traversal_complete` and `coverage` are separate fields. Absent GitHub visibility totals leave coverage unknown even if pagination finishes. AWS coverage beyond the credential scope is unknown. A changing inventory is not an atomic snapshot: totals matching is useful evidence, not proof that every expected object was visible.
 
+## Control workpaper ZIP
+
+```sh
+witness reconcile --census evidence --workpaper control-workpaper.zip --public-key public-key.txt
+```
+
+Use the control ZIP downloaded after **Compare with Witness** on a GitHub repository test. An audit-wide evidence package, an older workpaper without a comparison, or `workpaper.csv` alone lacks the necessary inputs. In a folder, Witness selects the newest census by filename. Pass the original `.dsse.json` path directly to select an older census. Keep its matching members file alongside it. The trusted key may be Ed25519 hex, Ed25519 public PEM or P-256 public PEM.
+
+The command performs four checks locally.
+
+1. Authenticate the census with the supplied key. Require the referenced members and compare the canonical names, count and both signed digests. The signer reports the organization, observation time, pagination and visibility.
+2. Check every file against `WORKPAPER-SHA256SUMS`. Read the control and audit IDs from `control-index.json` and check the audit against `manifest.json`. Ignore other tests in the six-column `workpaper.csv` and require a single comparison with a matching test ID. The reported observation must fall inside its evidence window, including the start and excluding the end. The historical read must use the same UTC second.
+3. Check the four recorded SHA-256 values against the DER public key (SubjectPublicKeyInfo), original envelope bytes, members and `test-repositories.txt`. Recompute the intersection and both ordered lists of differences. Compare the counts, names, listing status and visibility with the recorded rows.
+4. Print the report to standard output only after these checks pass. Exit 0 means equal names and a complete assertion, 1 means different names or an incomplete assertion, and 2 means an input or verification error. A zero exit can still carry unknown visibility.
+
+The ZIP and its labels are unsigned inputs to this check. The comparison can be reproduced even if someone rewrites the test list, notes and hashes together. Check the audit, control, test and date against your own records. Free-text notes, attached documents and other tests are outside this comparison. Use `verify-assurance` separately for a signed assurance record. Neither check establishes full-period coverage.
+
+The `zip` reader accepts stored and Deflate entries without extracting or executing attachments. Limits are 4,096 entries, 256 MiB each for archive and total expanded size, 32 MiB for the CSV, 8 MiB each for the manifest, index and repository lists, 1 MiB each for checksums and envelope, and 2 KiB for the key file. For a larger download, use the separate verification and text-list commands. Those commands leave the ZIP and recorded comparison unchecked.
+
 ## Format and limits
 
 See [format reference](format.md). One writer should own an output directory; simultaneous writes are not supported. Filename collisions and non-increasing observation times are rejected rather than overwriting evidence. Preserve the original files, including their whitespace, because links hash entire envelope bytes. Failed writes can leave an orphan members file; inspect and retain it separately before retrying with a new timestamp.

@@ -1,10 +1,13 @@
-use crate::{assurance, aws, chain, github, output, reconcile, signer::Key};
+use crate::{
+    assurance, aws, chain, github,
+    output::{self, read_limited},
+    reconcile,
+    signer::Key,
+    workpaper,
+};
 use anyhow::{Context, Result, ensure};
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use std::{
-    io::Read,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 #[derive(Parser)]
 #[command(version, about = "Read-only signed censuses and offline proof checks")]
 pub struct Cli {
@@ -50,13 +53,24 @@ pub enum Command {
         #[arg(long)]
         workspace_id: String,
     },
+    /// Compare a raw population, or verify and replay a control workpaper offline.
     Reconcile {
+        /// Original signed census file or a folder with the census and its members.
         #[arg(long)]
         census: PathBuf,
-        #[arg(long)]
-        population: PathBuf,
+        /// CSV, JSON or text list. This mode only compares sets.
+        #[arg(long, required_unless_present = "workpaper", conflicts_with_all = ["workpaper", "public_key"])]
+        population: Option<PathBuf>,
+        /// Control workpaper ZIP downloaded after comparing repositories. Requires --public-key.
+        #[arg(long, requires = "public_key", conflicts_with_all = ["format", "id_column"])]
+        workpaper: Option<PathBuf>,
+        /// Independently trusted Ed25519 hex or public PEM (file or value).
+        #[arg(long, requires = "workpaper")]
+        public_key: Option<String>,
+        /// Format of --population (csv, json or lines). Defaults to the file extension.
         #[arg(long)]
         format: Option<String>,
+        /// Identifier field in a raw export. Defaults to Record.
         #[arg(long)]
         id_column: Option<String>,
     },
@@ -316,13 +330,7 @@ pub async fn run(command: Command) -> Result<u8> {
             public_key,
             members,
         } => {
-            let public = if public_key.contains("BEGIN PUBLIC KEY") {
-                public_key
-            } else if std::path::Path::new(&public_key).is_file() {
-                std::fs::read_to_string(public_key)?
-            } else {
-                public_key
-            };
+            let public = public_key_text(public_key)?;
             let envelope = envelope_in(envelope)?;
             let observation = output::read(&envelope)?.verify_observation(&public)?;
             let crate::access::Observation::Census(statement) = observation else {
@@ -376,13 +384,20 @@ pub async fn run(command: Command) -> Result<u8> {
         Command::Reconcile {
             census,
             population,
+            workpaper,
+            public_key,
             format,
             id_column,
         } => {
             let census = envelope_in(census)?;
+            if let (Some(zip), Some(key)) = (workpaper, public_key) {
+                let report = workpaper::replay(&census, &zip, &public_key_text(key)?)?;
+                println!("{}", report.summary);
+                return Ok(u8::from(!report.equal));
+            }
             let result = reconcile::compare(
                 &census,
-                &population,
+                &population.context("supply --population or --workpaper")?,
                 format.as_deref(),
                 id_column.as_deref(),
             )?;
@@ -413,19 +428,13 @@ pub async fn run(command: Command) -> Result<u8> {
     Ok(0)
 }
 
-fn read_limited(path: &Path, limit: usize) -> Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    std::fs::File::open(path)
-        .with_context(|| format!("could not open {}", path.display()))?
-        .take(limit as u64 + 1)
-        .read_to_end(&mut bytes)
-        .with_context(|| format!("could not read {}", path.display()))?;
-    ensure!(
-        bytes.len() <= limit,
-        "{} exceeds the {limit}-byte input limit",
-        path.display()
-    );
-    Ok(bytes)
+fn public_key_text(input: String) -> Result<String> {
+    // A file beside a download cannot shadow a trusted key pasted as hex.
+    let literal = input.trim().len() == 64 && input.trim().bytes().all(|b| b.is_ascii_hexdigit());
+    if !literal && !input.contains("BEGIN PUBLIC KEY") && Path::new(&input).is_file() {
+        return Ok(String::from_utf8(read_limited(Path::new(&input), 2048)?)?);
+    }
+    Ok(input)
 }
 
 /// An envelope path as given, or for a folder its newest census envelope.

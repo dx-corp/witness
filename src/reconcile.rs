@@ -25,10 +25,12 @@ pub fn compare(
         &statement,
         &output::local_member(census, &statement.predicate.members_ref)?,
     )?;
-    let witnessed: BTreeSet<String> = std::str::from_utf8(&bytes)?
-        .lines()
-        .map(str::to_owned)
-        .collect();
+    ensure!(
+        !population
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("zip")),
+        "use --workpaper FILE.zip and --public-key KEY for a control workpaper"
+    );
     let input = std::fs::read_to_string(population)?;
     let input = input.trim_start_matches('\u{feff}');
     let format = format.unwrap_or_else(|| {
@@ -40,8 +42,13 @@ pub fn compare(
     let ids: Vec<String> = match format {
         "csv" => {
             let mut reader = csv::Reader::from_reader(input.as_bytes());
-            let index = reader
-                .headers()?
+            let headers = reader.headers()?;
+            let columns = crate::workpaper::COLUMNS;
+            ensure!(
+                !headers.iter().eq(columns) && !headers.iter().eq(columns[1..].iter().copied()),
+                "this CSV contains workpaper notes. Use --workpaper with the complete ZIP and --public-key"
+            );
+            let index = headers
                 .iter()
                 .position(|s| s == column.unwrap_or("Record"))
                 .context("CSV ID column absent; default is Record; use --id-column")?;
@@ -68,20 +75,24 @@ pub fn compare(
         _ => anyhow::bail!("format must be csv, json or lines"),
     };
     let normalized = digest::members(ids, statement.predicate.source.kind == "github")?;
-    let population: BTreeSet<String> = std::str::from_utf8(&normalized)?
-        .lines()
-        .map(str::to_owned)
-        .collect();
-    ensure!(
-        statement.predicate.members_digest == digest::sha256(&bytes),
-        "census members changed"
-    );
+    compare_lists(&bytes, &normalized, statement.predicate.complete)
+}
+
+pub(crate) fn compare_lists(members: &[u8], test: &[u8], complete: bool) -> Result<Comparison> {
+    let witnessed: BTreeSet<_> = std::str::from_utf8(members)?.lines().collect();
+    let population: BTreeSet<_> = std::str::from_utf8(test)?.lines().collect();
     Ok(Comparison {
         witnessed: witnessed.len(),
         population: population.len(),
         matched: witnessed.intersection(&population).count(),
-        missing: witnessed.difference(&population).cloned().collect(),
-        extra: population.difference(&witnessed).cloned().collect(),
-        complete: statement.predicate.complete,
+        missing: witnessed
+            .difference(&population)
+            .map(|s| s.to_string())
+            .collect(),
+        extra: population
+            .difference(&witnessed)
+            .map(|s| s.to_string())
+            .collect(),
+        complete,
     })
 }

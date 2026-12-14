@@ -7,9 +7,23 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use std::{
     fs::{self, OpenOptions},
-    io::Write,
+    io::{Read, Write},
     path::{Component, Path, PathBuf},
 };
+pub(crate) fn read_limited(path: &Path, limit: usize) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .with_context(|| format!("could not open {}", path.display()))?
+        .take(limit as u64 + 1)
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("could not read {}", path.display()))?;
+    ensure!(
+        bytes.len() <= limit,
+        "{} exceeds the {limit}-byte input limit",
+        path.display()
+    );
+    Ok(bytes)
+}
 pub fn read(path: &Path) -> Result<Envelope> {
     Ok(serde_json::from_slice(&fs::read(path)?)?)
 }
@@ -36,21 +50,25 @@ pub fn local_member(envelope: &Path, name: &str) -> Result<PathBuf> {
 }
 pub fn check_members(statement: &Statement, path: &Path) -> Result<Vec<u8>> {
     let bytes = fs::read(path)?;
-    let canonical = digest::read_members(&bytes, statement.predicate.source.kind == "github")?;
+    validate_members(statement, &bytes)?;
+    Ok(bytes)
+}
+pub(crate) fn validate_members(statement: &Statement, bytes: &[u8]) -> Result<()> {
+    let canonical = digest::read_members(bytes, statement.predicate.source.kind == "github")?;
     ensure!(
         bytes == canonical,
         "members file is not normalized, sorted and deduplicated"
     );
     ensure!(
-        digest::sha256(&bytes) == statement.predicate.members_digest,
+        digest::sha256(bytes) == statement.predicate.members_digest,
         "members digest mismatch"
     );
     statement.validate()?;
     ensure!(
-        std::str::from_utf8(&bytes)?.lines().count() == statement.predicate.count,
+        std::str::from_utf8(bytes)?.lines().count() == statement.predicate.count,
         "members count mismatch"
     );
-    Ok(bytes)
+    Ok(())
 }
 fn create(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut f = OpenOptions::new().write(true).create_new(true).open(path)?;

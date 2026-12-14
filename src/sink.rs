@@ -67,6 +67,124 @@ impl S3 {
                 .build(),
         ))
     }
+
+    pub async fn managed_retention(
+        &self,
+        destination: &Destination,
+        object_key: &str,
+    ) -> Result<crate::managed::ObjectRetention> {
+        let configuration = self
+            .0
+            .get_object_lock_configuration()
+            .bucket(&destination.bucket)
+            .send()
+            .await?
+            .object_lock_configuration()
+            .cloned()
+            .context("S3 bucket has no Object Lock configuration")?;
+        ensure!(
+            configuration
+                .object_lock_enabled()
+                .is_some_and(|mode| mode.as_str() == "Enabled"),
+            "S3 Object Lock is not enabled"
+        );
+        let default = configuration
+            .rule()
+            .and_then(|rule| rule.default_retention())
+            .context("S3 bucket has no default retention rule")?;
+        ensure!(
+            default
+                .mode()
+                .is_some_and(|mode| mode.as_str() == "COMPLIANCE"),
+            "S3 default retention must use compliance mode"
+        );
+        let days = default
+            .days()
+            .filter(|days| *days > 0)
+            .context("managed output requires a positive day-based retention period")?;
+        ensure!(
+            default.years().is_none(),
+            "use day-based S3 retention for managed output"
+        );
+        let until = time::OffsetDateTime::now_utc()
+            .checked_add(time::Duration::days(i64::from(days)) + time::Duration::minutes(1))
+            .context("S3 retention date overflow")?;
+        Ok(crate::managed::ObjectRetention {
+            mode: "COMPLIANCE".into(),
+            retain_until: until.format(&time::format_description::well_known::Rfc3339)?,
+            bucket: destination.bucket.clone(),
+            object_key: format!("{}/{object_key}", destination.prefix),
+        })
+    }
+
+    pub async fn put_managed(
+        &self,
+        destination: &Destination,
+        retention: &crate::managed::ObjectRetention,
+        bytes: Vec<u8>,
+    ) -> Result<()> {
+        ensure!(
+            retention.mode == "COMPLIANCE",
+            "managed output requires compliance retention"
+        );
+        ensure!(
+            retention.bucket == destination.bucket,
+            "managed output bucket changed after signing"
+        );
+        ensure!(
+            retention
+                .object_key
+                .starts_with(&format!("{}/", destination.prefix)),
+            "managed output key is outside the configured prefix"
+        );
+        let until = time::OffsetDateTime::parse(
+            &retention.retain_until,
+            &time::format_description::well_known::Rfc3339,
+        )?;
+        let response = self
+            .0
+            .put_object()
+            .bucket(&destination.bucket)
+            .key(&retention.object_key)
+            .body(aws_sdk_s3::primitives::ByteStream::from(bytes))
+            .content_type("application/json")
+            .if_none_match("*")
+            .object_lock_mode(aws_sdk_s3::types::ObjectLockMode::Compliance)
+            .object_lock_retain_until_date(aws_sdk_s3::primitives::DateTime::from_secs(
+                until.unix_timestamp(),
+            ))
+            .send()
+            .await
+            .context("locked S3 output upload failed; no overwrite attempted")?;
+        let version_id = response
+            .version_id()
+            .context("S3 did not return an object version for the locked output")?;
+        let actual = self
+            .0
+            .get_object_retention()
+            .bucket(&destination.bucket)
+            .key(&retention.object_key)
+            .version_id(version_id)
+            .send()
+            .await
+            .context("could not verify retention on the stored output")?;
+        ensure!(
+            actual
+                .retention()
+                .and_then(|retention| retention.mode())
+                .is_some_and(|mode| mode.as_str() == "COMPLIANCE"),
+            "stored output does not have compliance retention"
+        );
+        let actual_until = actual
+            .retention()
+            .and_then(|retention| retention.retain_until_date())
+            .context("stored output has no retain-until date")?;
+        ensure!(
+            actual_until.secs() >= until.unix_timestamp(),
+            "stored output retention ends before the signed retention date"
+        );
+        Ok(())
+    }
 }
 impl Sink for S3 {
     async fn retention(&self, bucket: &str) -> String {

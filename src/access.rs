@@ -109,30 +109,35 @@ impl Statement<Access> {
 pub enum Observation {
     Census(Statement),
     Access(Statement<Access>),
+    Managed(Statement<crate::managed::ManagedRun>),
 }
 impl Observation {
     pub fn validate(&self) -> Result<()> {
         match self {
             Self::Census(s) => s.validate(),
             Self::Access(s) => s.validate_access(),
+            Self::Managed(s) => s.validate_managed(),
         }
     }
     pub fn source(&self) -> &Source {
         match self {
             Self::Census(s) => &s.predicate.source,
             Self::Access(s) => &s.predicate.source,
+            Self::Managed(s) => &s.predicate.population.source,
         }
     }
     pub fn observed_at(&self) -> &str {
         match self {
             Self::Census(s) => &s.predicate.observed_at,
             Self::Access(s) => &s.predicate.observed_at,
+            Self::Managed(s) => &s.predicate.observed_at,
         }
     }
     pub fn previous(&self) -> &Option<String> {
         match self {
             Self::Census(s) => &s.predicate.previous,
             Self::Access(s) => &s.predicate.previous,
+            Self::Managed(s) => &s.predicate.previous,
         }
     }
     pub fn chain_key(&self) -> (String, Source, String) {
@@ -146,6 +151,11 @@ impl Observation {
                 s.predicate_type.clone(),
                 s.predicate.source.clone(),
                 s.predicate.principal.clone(),
+            ),
+            Self::Managed(s) => (
+                s.predicate_type.clone(),
+                s.predicate.population.source.clone(),
+                s.predicate.population.name.clone(),
             ),
         }
     }

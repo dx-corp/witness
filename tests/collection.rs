@@ -141,6 +141,7 @@ async fn aws_pages_and_error_preserve_partial_population() {
         for failed in [false, true] {
             let first = Page {
                 ids: vec!["123456789012".into()],
+                names: vec!["first".into()],
                 states: vec!["active".into()],
                 next: Some("next".into()),
             };
@@ -149,6 +150,7 @@ async fn aws_pages_and_error_preserve_partial_population() {
             } else {
                 Ok(Page {
                     ids: vec!["234567890123".into()],
+                    names: vec!["second".into()],
                     states: vec!["suspended".into()],
                     next: None,
                 })
@@ -165,6 +167,33 @@ async fn aws_pages_and_error_preserve_partial_population() {
             assert_eq!(result.predicate.coverage, "unknown");
         }
     }
+}
+
+#[tokio::test]
+async fn aws_missing_provider_name_does_not_become_a_complete_census() {
+    let fake = Fake {
+        pages: Mutex::new(
+            [Ok(Page {
+                ids: vec!["123456789012".into()],
+                names: vec![],
+                states: vec!["active".into()],
+                next: None,
+            })]
+            .into(),
+        ),
+    };
+    let result = aws::collect(&fake, "123456789012", "org_accounts")
+        .await
+        .unwrap();
+    assert!(result.predicate.traversal_complete);
+    assert!(!result.predicate.complete);
+    assert!(
+        result
+            .predicate
+            .incomplete_reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("missing its provider name"))
+    );
 }
 
 #[tokio::test]

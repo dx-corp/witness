@@ -30,17 +30,23 @@ def now():
     return datetime.now(UTC).isoformat()
 
 
-def canonical(obj):
-    """Canonical JSON of a provider response; timestamps become ISO 8601."""
+def capture_raw(api, operation):
+    """SHA-256 of each raw HTTP response body of one operation, by request ID.
 
-    def stamp(value):
-        if isinstance(value, datetime):
-            return value.isoformat()
-        raise TypeError("unexpected response value")
+    botocore emits after-call once per API call with the final HTTP response,
+    before the SDK's parsed output is handed back. The hash covers the exact
+    bytes AWS sent, not a re-serialization of the parsed output."""
+    raw = {}
 
-    return json.dumps(
-        obj, sort_keys=True, separators=(",", ":"), allow_nan=False, default=stamp
-    ).encode()
+    def record(http_response=None, parsed=None, **_):
+        metadata = parsed.get("ResponseMetadata") if isinstance(parsed, dict) else None
+        request = metadata.get("RequestId") if isinstance(metadata, dict) else None
+        content = getattr(http_response, "content", None)
+        if isinstance(request, str) and isinstance(content, bytes):
+            raw[request] = hashlib.sha256(content).hexdigest()
+
+    api.meta.events.register(f"after-call.organizations.{operation}", record)
+    return raw
 
 
 def error_code(exc):
@@ -101,11 +107,15 @@ def observe(client, region):
 
 
 def account_status(account):
-    status = account.get("Status") or account.get("State")
-    return status if isinstance(status, str) else "UNKNOWN"
+    """AWS deprecated Status in favour of State. Read State first."""
+    for field in ("State", "Status"):
+        value = account.get(field)
+        if isinstance(value, str) and value:
+            return value
+    return "UNKNOWN"
 
 
-def census_accounts(api):
+def census_accounts(api, raw):
     """Page ListAccounts until the terminal page (no NextToken). Empty pages
     with a cursor are followed. A repeated or empty cursor, a provider error or
     the page limit leaves the census incomplete."""
@@ -119,11 +129,16 @@ def census_accounts(api):
                 {"id": a["Id"], "name": a["Name"], "status": account_status(a)}
                 for a in page["Accounts"]
             ]
-            response = {k: v for k, v in page.items() if k != "ResponseMetadata"}
+            request = page["ResponseMetadata"]["RequestId"]
+            digest = raw.pop(request, None)
+            if digest is None:
+                error = "raw response not captured"
+                break
             pages_read.append(
                 {
-                    "request": page["ResponseMetadata"]["RequestId"],
-                    "response_sha256": hashlib.sha256(canonical(response)).hexdigest(),
+                    "request": request,
+                    # SHA-256 of the raw HTTP response body.
+                    "response_body_sha256": digest,
                     "accounts": accounts,
                     "next_token": token is not None,
                 }
@@ -166,7 +181,7 @@ def organizations_accounts(client, account):
     except Exception as exc:
         gaps.append("organization unreadable: " + error_code(exc))
         return organization, [], {"complete": False, "members": []}, gaps
-    pages_read, census = census_accounts(api)
+    pages_read, census = census_accounts(api, capture_raw(api, "ListAccounts"))
     if account == organization["management_account"]:
         organization["caller_role"] = "management"
     elif pages_read:
@@ -219,6 +234,10 @@ def execute(event, context, client, key, output=None):
         "function": arn,
         "account": account,
         "request": context.aws_request_id,
+        # Lambda's own view of this invocation. The auditor matches both to an
+        # Invoke data event on the qualified version ARN in CloudTrail.
+        "invoked_function_arn": arn,
+        "aws_request_id": context.aws_request_id,
         "start": start,
         "key": key,
     }
@@ -248,17 +267,45 @@ def execute(event, context, client, key, output=None):
         raise ValueError("unexpected signing key")
     receipt = {"body": body, "signature": base64.b64encode(signed["Signature"]).decode()}
     if output:
-        # Object Lock (COMPLIANCE) keeps this copy for the retention period.
-        # IfNoneMatch refuses to replace a receipt for a used challenge.
-        client("s3").put_object(
-            Bucket=output,
-            Key=receipt_key(name, event["nonce"]),
-            Body=encode(receipt),
-            ContentType="application/json",
-            ChecksumAlgorithm="SHA256",
-            IfNoneMatch="*",
-        )
+        stored = store(client("s3"), output, receipt_key(name, event["nonce"]), encode(receipt))
+        # Outside the signed body: S3 assigns the version after signing.
+        return dict(receipt, s3=stored)
     return receipt
+
+
+def conditional_put_supported(s3):
+    """Whether this SDK models PutObject If-None-Match."""
+    try:
+        shape = s3.meta.service_model.operation_model("PutObject").input_shape
+    except AttributeError:
+        return False
+    return "IfNoneMatch" in shape.members
+
+
+def store(s3, bucket, key, data):
+    """Write the receipt once and return the object version Object Lock retains.
+
+    COMPLIANCE retention protects that version, not the key. If-None-Match
+    refuses a write while a current version exists. An SDK without it falls
+    back to refusing when any version or delete marker exists for the key."""
+    params = {
+        "Bucket": bucket,
+        "Key": key,
+        "Body": data,
+        "ContentType": "application/json",
+        "ChecksumAlgorithm": "SHA256",
+    }
+    if conditional_put_supported(s3):
+        params["IfNoneMatch"] = "*"
+    else:
+        listed = s3.list_object_versions(Bucket=bucket, Prefix=key)
+        existing = listed.get("Versions", []) + listed.get("DeleteMarkers", [])
+        if any(v.get("Key") == key for v in existing):
+            raise ValueError("receipt already exists")
+    version = s3.put_object(**params).get("VersionId")
+    if not isinstance(version, str) or not version or version == "null":
+        raise ValueError("receipt bucket returned no object version")
+    return {"bucket": bucket, "key": key, "version_id": version}
 
 
 def handler(event, context):

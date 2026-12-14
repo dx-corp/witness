@@ -1,0 +1,280 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Witness managed AWS audit trail, KMS signer, compliance-retained output, and optional Lambda runtime.
+
+Parameters:
+  CollectorRoleArn:
+    Type: String
+    Description: IAM execution role created by the dx-corp/iac stack.
+  RetentionDays:
+    Type: Number
+    Default: 365
+    MinValue: 1
+    Description: Dogfood Object Lock retention period. Compliance mode cannot be shortened on existing object versions.
+  DeployLambda:
+    Type: String
+    Default: "false"
+    AllowedValues: ["false", "true"]
+    Description: Set true after the Lambda bootstrap archive is uploaded to the evidence bucket.
+  BootstrapObjectKey:
+    Type: String
+    Default: bootstrap/witness-managed.zip
+    Description: Versioned S3 key for the provided.al2023 bootstrap archive.
+
+Conditions:
+  CreateLambda: !Equals [!Ref DeployLambda, "true"]
+
+Resources:
+  EvidenceBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub deixic-witness-managed-evidence-${AWS::AccountId}
+      ObjectLockEnabled: true
+      ObjectLockConfiguration:
+        ObjectLockEnabled: Enabled
+        Rule:
+          DefaultRetention:
+            Mode: COMPLIANCE
+            Days: !Ref RetentionDays
+      VersioningConfiguration:
+        Status: Enabled
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+
+  EvidenceBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref EvidenceBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: s3:*
+            Resource:
+              - !GetAtt EvidenceBucket.Arn
+              - !Sub ${EvidenceBucket.Arn}/*
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+
+  SigningKey:
+    Type: AWS::KMS::Key
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Description: Signs Witness managed AWS test and census outputs.
+      KeySpec: ECC_NIST_P256
+      KeyUsage: SIGN_VERIFY
+      KeyPolicy:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AccountRootAdministration
+            Effect: Allow
+            Principal:
+              AWS: !Sub arn:aws:iam::${AWS::AccountId}:root
+            Action: kms:*
+            Resource: "*"
+          - Sid: WitnessCollectorSigning
+            Effect: Allow
+            Principal:
+              AWS: !Ref CollectorRoleArn
+            Action:
+              - kms:GetPublicKey
+              - kms:Sign
+            Resource: "*"
+
+  SigningKeyAlias:
+    Type: AWS::KMS::Alias
+    Properties:
+      AliasName: alias/deixic-witness-managed-signing
+      TargetKeyId: !Ref SigningKey
+
+  AuditLogKey:
+    Type: AWS::KMS::Key
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Description: Encrypts the dedicated Witness CloudTrail audit trail.
+      EnableKeyRotation: true
+      KeySpec: SYMMETRIC_DEFAULT
+      KeyUsage: ENCRYPT_DECRYPT
+      KeyPolicy:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AccountRootAdministration
+            Effect: Allow
+            Principal:
+              AWS: !Sub arn:aws:iam::${AWS::AccountId}:root
+            Action: kms:*
+            Resource: "*"
+          - Sid: CloudTrailEncryptsThisTrail
+            Effect: Allow
+            Principal:
+              Service: cloudtrail.amazonaws.com
+            Action:
+              - kms:GenerateDataKey*
+              - kms:DescribeKey
+            Resource: "*"
+            Condition:
+              StringEquals:
+                aws:SourceArn: !Sub arn:aws:cloudtrail:${AWS::Region}:${AWS::AccountId}:trail/deixic-witness-managed-audit
+
+  AuditLogKeyAlias:
+    Type: AWS::KMS::Alias
+    Properties:
+      AliasName: alias/deixic-witness-managed-audit-log
+      TargetKeyId: !Ref AuditLogKey
+
+  AuditLogBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub deixic-witness-managed-cloudtrail-${AWS::AccountId}
+      ObjectLockEnabled: true
+      ObjectLockConfiguration:
+        ObjectLockEnabled: Enabled
+        Rule:
+          DefaultRetention:
+            Mode: COMPLIANCE
+            Days: !Ref RetentionDays
+      VersioningConfiguration:
+        Status: Enabled
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerPreferred
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+
+  AuditLogBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref AuditLogBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: CloudTrailAclCheck
+            Effect: Allow
+            Principal:
+              Service: cloudtrail.amazonaws.com
+            Action: s3:GetBucketAcl
+            Resource: !GetAtt AuditLogBucket.Arn
+            Condition:
+              StringEquals:
+                aws:SourceArn: !Sub arn:aws:cloudtrail:${AWS::Region}:${AWS::AccountId}:trail/deixic-witness-managed-audit
+          - Sid: CloudTrailWritesThisAccount
+            Effect: Allow
+            Principal:
+              Service: cloudtrail.amazonaws.com
+            Action: s3:PutObject
+            Resource: !Sub ${AuditLogBucket.Arn}/witness-managed/AWSLogs/${AWS::AccountId}/*
+            Condition:
+              StringEquals:
+                aws:SourceArn: !Sub arn:aws:cloudtrail:${AWS::Region}:${AWS::AccountId}:trail/deixic-witness-managed-audit
+                s3:x-amz-acl: bucket-owner-full-control
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: s3:*
+            Resource:
+              - !GetAtt AuditLogBucket.Arn
+              - !Sub ${AuditLogBucket.Arn}/*
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+
+  ManagedAuditTrail:
+    Type: AWS::CloudTrail::Trail
+    DependsOn: AuditLogBucketPolicy
+    Properties:
+      TrailName: deixic-witness-managed-audit
+      S3BucketName: !Ref AuditLogBucket
+      S3KeyPrefix: witness-managed
+      KMSKeyId: !GetAtt AuditLogKey.Arn
+      IsLogging: true
+      IsMultiRegionTrail: true
+      IncludeGlobalServiceEvents: true
+      EnableLogFileValidation: true
+      EventSelectors:
+        - IncludeManagementEvents: true
+          ReadWriteType: WriteOnly
+
+  LambdaLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Condition: CreateLambda
+    Properties:
+      LogGroupName: /aws/lambda/deixic-managed-evidence-collector
+      RetentionInDays: 365
+
+  ManagedFunction:
+    Type: AWS::Lambda::Function
+    Condition: CreateLambda
+    Properties:
+      FunctionName: deixic-managed-evidence-collector
+      Description: Runs the reviewed IAM policy simulation and organization census inside Lambda.
+      Role: !Ref CollectorRoleArn
+      Runtime: provided.al2023
+      Handler: bootstrap
+      Architectures: [x86_64]
+      MemorySize: 1024
+      Timeout: 900
+      Code:
+        S3Bucket: !Ref EvidenceBucket
+        S3Key: !Ref BootstrapObjectKey
+      Environment:
+        Variables:
+          WITNESS_AUDIT_TRAIL_ARN: !GetAtt ManagedAuditTrail.Arn
+          WITNESS_SIGNING_KEY_ARN: !GetAtt SigningKey.Arn
+          WITNESS_OUTPUT_BUCKET: !Ref EvidenceBucket
+          WITNESS_OUTPUT_PREFIX: managed-runs
+      LoggingConfig:
+        LogFormat: JSON
+        ApplicationLogLevel: INFO
+        SystemLogLevel: INFO
+
+  ManagedVersion:
+    Type: AWS::Lambda::Version
+    Condition: CreateLambda
+    Properties:
+      FunctionName: !Ref ManagedFunction
+      CodeSha256: !GetAtt ManagedFunction.CodeSha256
+
+  ManagedAlias:
+    Type: AWS::Lambda::Alias
+    Condition: CreateLambda
+    Properties:
+      Name: managed
+      FunctionName: !Ref ManagedFunction
+      FunctionVersion: !GetAtt ManagedVersion.Version
+
+Outputs:
+  EvidenceBucketName:
+    Value: !Ref EvidenceBucket
+  SigningKeyArn:
+    Value: !GetAtt SigningKey.Arn
+  AuditTrailArn:
+    Value: !GetAtt ManagedAuditTrail.Arn
+  CollectorRoleArn:
+    Value: !Ref CollectorRoleArn
+  ManagedAliasArn:
+    Condition: CreateLambda
+    Value: !Ref ManagedAlias

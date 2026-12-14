@@ -14,14 +14,23 @@ path = "src/main.rs"
 test = false
 bench = false
 
+[[bin]]
+name = "witness-managed"
+path = "src/managed_main.rs"
+test = false
+bench = false
+
 [dependencies]
 anyhow = "1.0"
+aws-credential-types = "=1.3.0"
 aws-lc-rs = "1.18.1"
 aws-types = "=1.6.0"
 aws-config = { version = "=1.9.0", default-features = false, features = ["default-https-client", "rt-tokio"] }
 aws-sdk-sts = { version = "=1.108.0", default-features = false, features = ["default-https-client", "rt-tokio"] }
 aws-sdk-s3 = { version = "=1.152.0", default-features = false, features = ["rt-tokio"] }
 aws-sdk-kms = { version = "=1.112.0", default-features = false, features = ["rt-tokio"] }
+aws-sdk-cloudtrail = { version = "=1.102.0", default-features = false, features = ["rt-tokio"] }
+aws-sdk-lambda = { version = "=1.123.0", default-features = false, features = ["rt-tokio"] }
 aws-sdk-iam = { version = "=1.128.0", default-features = false, features = ["rt-tokio"] }
 aws-sdk-organizations = { version = "=1.132.0", default-features = false, features = ["rt-tokio"] }
 base64 = "0.22"

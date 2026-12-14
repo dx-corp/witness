@@ -11,7 +11,7 @@ pub async fn config(profile: Option<String>, region: Option<String>) -> aws_conf
         loader = loader.profile_name(profile);
     }
     if let Some(region) = region {
-        loader = loader.region(aws_config::Region::new(region));
+        loader = loader.region(aws_types::region::Region::new(region));
     }
     loader.load().await
 }

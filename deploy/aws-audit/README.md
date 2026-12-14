@@ -101,9 +101,14 @@ workpaper dependencies in a virtual environment with
 provided by its runtime.
 
 Select the authorized AWS profile and region and set BUCKET to a private artifact
-bucket in that region. Use a fresh STACK name per release. This provisions
-a role, signing key, function, versioned log bucket and dedicated multi-region
-trail. Set `OutputRetentionDays` above 0 to add a receipt bucket with
+bucket in that region. Reuse the same STACK name to update a deployment. The
+default `CollectorRoleName` is account-wide, so only one stack per account can
+use it; set a unique role name for parallel stacks and update their
+cross-account trust policies accordingly. Each package digest gets its own S3
+key so updates do not overwrite code already attached to a published Lambda
+version. This provisions a role, signing key, function, versioned log bucket
+and dedicated multi-region trail. Set `OutputRetentionDays` above 0 to add a
+receipt bucket with
 S3 Object Lock in COMPLIANCE mode. The Lambda writes every signed receipt there
 and refuses to overwrite one. Nobody, including the root user, can delete a
 receipt or shorten its retention before it expires, so choose the period
@@ -115,11 +120,12 @@ The trail records account-wide management events. Restrict access to its logs.
 ```sh
 set -eu
 digest=$(python3 workpaper.py package)
-key="audit/$STACK/runner.zip"
+key="audit/$STACK/$digest/runner.zip"
 aws s3 cp runner.zip "s3://$BUCKET/$key"
 aws cloudformation deploy --stack-name "$STACK" --template-file template.yaml \
   --capabilities CAPABILITY_NAMED_IAM --parameter-overrides \
   ArtifactBucket="$BUCKET" ArtifactKey="$key" CodeDigest="$digest" \
+  CollectorRoleName=deixic-managed-evidence-collector \
   OutputRetentionDays="${RETENTION_DAYS:-0}"
 aws cloudformation describe-stacks --stack-name "$STACK" --query 'Stacks[0].Outputs'
 ```

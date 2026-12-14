@@ -109,7 +109,7 @@ impl Statement<Access> {
 pub enum Observation {
     Census(Statement),
     Access(Statement<Access>),
-    Managed(Statement<crate::managed::ManagedRun>),
+    Managed(Box<Statement<crate::managed::ManagedRun>>),
 }
 impl Observation {
     pub fn validate(&self) -> Result<()> {

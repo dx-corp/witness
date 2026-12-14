@@ -914,7 +914,6 @@ pub async fn cloudtrail_evidence(
     if !period_covered && history_available {
         limitations.push("Trail status and event history do not establish continuous recording for the full period.".into());
     }
-    let mut modifications = modifications;
     modifications.sort_by(|left, right| left.event_time.cmp(&right.event_time));
     let mut trail_changes = logging_events;
     trail_changes.sort_by(|left, right| left.event_time.cmp(&right.event_time));

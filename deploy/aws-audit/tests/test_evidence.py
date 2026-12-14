@@ -32,6 +32,39 @@ class TestPackage(unittest.TestCase):
                 )
 
 
+class TestDeploymentVersioning(unittest.TestCase):
+    def test_lambda_version_tracks_collector_role_and_code(self):
+        root = Path(__file__).resolve().parents[1]
+        template = (root / "template.yaml").read_text()
+        collector = template.split("\n  Collector:\n", 1)[1].split(
+            "\n  Version:\n", 1
+        )[0]
+        version = template.split("\n  Version:\n", 1)[1].split(
+            "\nOutputs:\n", 1
+        )[0]
+        self.assertIn(
+            "Description: !Sub 'Role=${CollectorRoleName}; SHA256=${CodeDigest}'",
+            collector,
+        )
+        self.assertIn(
+            "Description: !Sub 'Role=${CollectorRoleName}; SHA256=${CodeDigest}'",
+            version,
+        )
+        self.assertIn("CodeSha256: !Ref CodeDigest", version)
+
+    def test_replaced_lambda_versions_are_retained_for_audit(self):
+        root = Path(__file__).resolve().parents[1]
+        template = (root / "template.yaml").read_text()
+        version = template.split("\n  Version:\n", 1)[1].split(
+            "\nOutputs:\n", 1
+        )[0]
+        self.assertIn("UpdateReplacePolicy: Retain", version)
+
+    def test_deploy_artifact_key_contains_package_digest(self):
+        readme = (Path(__file__).resolve().parents[1] / "README.md").read_text()
+        self.assertIn('key="audit/$STACK/$digest/runner.zip"', readme)
+
+
 class Events:
     """Stands in for botocore's event system."""
 

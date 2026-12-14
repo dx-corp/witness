@@ -1,7 +1,10 @@
-use crate::{aws, chain, github, output, reconcile, signer::Key};
+use crate::{assurance, aws, chain, github, output, reconcile, signer::Key};
 use anyhow::{Context, Result, ensure};
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use std::path::PathBuf;
+use std::{
+    io::Read,
+    path::{Path, PathBuf},
+};
 #[derive(Parser)]
 #[command(version, about = "Read-only signed censuses and offline proof checks")]
 pub struct Cli {
@@ -33,6 +36,19 @@ pub enum Command {
         public_key: String,
         #[arg(long)]
         members: Option<PathBuf>,
+    },
+    VerifyAssurance {
+        sidecar: PathBuf,
+        #[arg(long)]
+        members: PathBuf,
+        #[arg(long)]
+        public_key: PathBuf,
+        #[arg(long)]
+        key_version: String,
+        #[arg(long)]
+        organization_id: String,
+        #[arg(long)]
+        workspace_id: String,
     },
     Reconcile {
         #[arg(long)]
@@ -328,6 +344,35 @@ pub async fn run(command: Command) -> Result<u8> {
                 println!("valid signature; members not checked (file absent)");
             }
         }
+        Command::VerifyAssurance {
+            sidecar,
+            members,
+            public_key,
+            key_version,
+            organization_id,
+            workspace_id,
+        } => {
+            let sidecar_bytes = read_limited(&sidecar, assurance::MAX_SIDECAR_BYTES)?;
+            let public_key = read_limited(&public_key, assurance::MAX_PUBLIC_KEY_BYTES)?;
+            let members = std::fs::File::open(&members)
+                .with_context(|| format!("could not open members file {}", members.display()))?;
+            let verified = assurance::verify_assurance(
+                &sidecar_bytes,
+                members,
+                &public_key,
+                &key_version,
+                (&organization_id, &workspace_id),
+            )?;
+            println!("Verified signed assurance record {}.", verified.record_id);
+            println!(
+                "Witness members digest matches {} ({} bytes).",
+                verified.witness_members_sha256, verified.members_bytes
+            );
+            println!(
+                "Cloud Audit Logs request reason: {}",
+                verified.audit_log_reason
+            );
+        }
         Command::Reconcile {
             census,
             population,
@@ -366,6 +411,21 @@ pub async fn run(command: Command) -> Result<u8> {
         }
     }
     Ok(0)
+}
+
+fn read_limited(path: &Path, limit: usize) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .with_context(|| format!("could not open {}", path.display()))?
+        .take(limit as u64 + 1)
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("could not read {}", path.display()))?;
+    ensure!(
+        bytes.len() <= limit,
+        "{} exceeds the {limit}-byte input limit",
+        path.display()
+    );
+    Ok(bytes)
 }
 
 /// An envelope path as given, or for a folder its newest census envelope.

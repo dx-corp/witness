@@ -52,6 +52,17 @@ Ask the customer for their public key through a trusted channel, all envelopes, 
 2. `witness reconcile --census ENVELOPE --population EXPORT.csv`. This is an unauthenticated set comparison; first run `verify`. Exit 0 means equal sets and a `complete: true` assertion; exit 1 means a difference or incomplete assertion; exit 2 is an input error. Both difference lists are printed.
 3. `witness chain verify DIRECTORY --max-gap 26h`. Exit 0 means available links and time gaps check out; exit 1 means an error or break. It does not authenticate signatures or prove no suffix was removed.
 
+For a signed population download, verify its `.assurance.json` sidecar against the downloaded `.members.txt` file:
+
+```sh
+witness verify-assurance population.assurance.json \
+  --members population.members.txt --public-key audit-key.der \
+  --key-version projects/PROJECT/locations/LOCATION/keyRings/RING/cryptoKeys/KEY/cryptoKeyVersions/VERSION \
+  --organization-id ORGANIZATION_ID --workspace-id WORKSPACE_ID
+```
+
+The verifier checks the sidecar and record schemas, the record ID over the exact canonical `recordJson` bytes, the signed assurance commitment, and the SHA-256 of the exact members-file bytes. It uses the supplied DER key and expected key version and tenant as trust inputs; it performs no network reads. The signature proves only that the trusted key signed the record, not that its source observations are true or complete.
+
 `complete` describes successful traversal with no known visibility shortfall. `traversal_complete` and `coverage` are separate fields. Absent GitHub visibility totals leave coverage unknown even if pagination finishes. AWS coverage beyond the credential scope is unknown. A changing inventory is not an atomic snapshot: totals matching is useful evidence, not proof that every expected object was visible.
 
 ## Format and limits
@@ -63,7 +74,7 @@ See [format reference](format.md). One writer should own an output directory; si
 - Chains detect missing interior links against retained successors. Removal of a suffix cannot be detected without an independent known head. Signatures and clocks alone do not establish freshness.
 - Lambda mode and deployment are not included.
 
-Dependencies: clap handles the CLI; serde/serde_json/serde_jcs encode standard JSON and JCS; base64, hex and sha2 handle encoding and digests; ed25519-dalek and p256 implement signatures; rand supplies OS randomness; reqwest and tokio bound asynchronous HTTP; AWS SDK crates provide the standard credential, read/simulation APIs and explicit S3 output sink; csv parses exports; time handles UTC timestamps; anyhow reports edge errors. tempfile is test-only. Witness is licensed under Apache-2.0; see [LICENSE](../LICENSE).
+Dependencies: clap handles the CLI; serde/serde_json/serde_jcs encode standard JSON and JCS; base64, hex and sha2 handle encoding and digests; aws-lc-rs verifies RSA-PKCS#1 observation signatures, ed25519-dalek and p256 implement Witness envelope signatures; rand supplies OS randomness; reqwest and tokio bound asynchronous HTTP; AWS SDK crates provide the standard credential, read/simulation APIs and explicit S3 output sink; csv parses exports; time handles UTC timestamps; anyhow reports edge errors. tempfile is test-only. Witness is licensed under Apache-2.0; see [LICENSE](../LICENSE).
 
 AWS compatibility: the credential/KMS/STS pins match the parent workspace. IAM 1.128.0 and Organizations 1.132.0 are the newest stable releases using Smithy schema 0.2; aws-types is pinned to 1.6.0. Later releases require schema 1.x and cannot compile with the required aws-config 1.9.0 pin. The standalone lockfile is resolved separately.
 

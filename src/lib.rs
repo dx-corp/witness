@@ -1,6 +1,7 @@
 //! Read-only censuses and offline checks of customer-signed attestations.
 #![forbid(unsafe_code)]
 pub mod access;
+pub mod assurance;
 pub mod aws;
 pub mod chain;
 pub mod cli;

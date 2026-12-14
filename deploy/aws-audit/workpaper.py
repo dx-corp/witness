@@ -65,8 +65,10 @@ def verify(receipt, policy, public, slot):
         require(checked.returncode == 0, "invalid signature")
     for field in ("account", "function", "key"):
         require(body[field] == policy[field], "unexpected " + field)
+    expected = evidence.PROCEDURES.get(slot.get("procedure", "default_group"))
     require(
-        body["procedure"] == evidence.PROCEDURE
+        expected is not None
+        and body["procedure"] == expected
         and body["source"] == evidence.source_hash(),
         "unreviewed procedure",
     )
@@ -118,14 +120,107 @@ def evaluate(body, scope):
     return status, gaps, failures, rows
 
 
-def review(policy, public, directory):
+def evaluate_accounts(body, slot):
+    """Recompute the organizations_accounts census and test from signed pages."""
+    gaps = list(body["gaps"])
+    organization, pages, census = body["organization"], body["pages"], body["census"]
+    members = census["members"]
+    for page in pages:
+        require(
+            re.fullmatch("[0-9a-f]{64}", page["response_sha256"])
+            and type(page["next_token"]) is bool,
+            "invalid page record",
+        )
+    if [a for page in pages for a in page["accounts"]] != members:
+        gaps.append("page members differ from the census")
+    ids = [m["id"] for m in members]
+    if len(set(ids)) != len(ids):
+        gaps.append("duplicate account in the census")
+    terminal = (
+        bool(pages)
+        and pages[-1]["next_token"] is False
+        and all(page["next_token"] for page in pages[:-1])
+    )
+    if census["complete"] is not True:
+        gaps.append("census incomplete: " + census.get("error", "no terminal page"))
+    elif not terminal or "error" in census:
+        gaps.append("census marked complete without reaching the terminal page")
+    if organization["caller_role"] not in ("management", "delegated_administrator"):
+        gaps.append(
+            "caller is not the organization management account or a delegated administrator"
+        )
+    if census["complete"] is True and not members:
+        gaps.append("census is empty")
+    scope = slot.get("scope")
+    if scope is not None:
+        names = {m["id"]: m["name"] for m in members}
+        for account in sorted(set(ids) - set(scope)):
+            gaps.append(f"in census, not in independent inventory: {names[account]} {account}")
+        for account in sorted(set(scope) - set(ids)):
+            gaps.append(f"in independent inventory, not in census: {account}")
+    failing = [m for m in members if m["status"] != "ACTIVE"]
+    test = body["test"]
+    require(test["id"] == evidence.ORG_TEST, "unreviewed test")
+    if test["failing"] != failing:
+        gaps.append("signed failing list differs from the census")
+    gaps = list(dict.fromkeys(gaps))
+    status = "INCOMPLETE" if gaps else "FAIL" if failing else "PASS"
+    if test["result"] != status and not gaps:
+        gaps.append(f"signed result {test['result']} differs from recomputed {status}")
+        status = "INCOMPLETE"
+    rows = [f"{m['name']} {m['id']} {m['status']}" for m in members]
+    return status, gaps, [f"{m['name']} {m['id']} {m['status']}" for m in failing], rows
+
+
+def report_accounts(body, status, gaps, failures, rows, verbose):
+    org = body["organization"]
+    census = body["census"]
+    print(
+        "TEST",
+        body["test"]["id"],
+        status,
+        "-",
+        len(rows),
+        "accounts,",
+        len(failures),
+        "not ACTIVE, census complete" if census["complete"] else "census INCOMPLETE",
+    )
+    print(
+        "ORGANIZATION",
+        org["id"],
+        "management",
+        org["management_account"],
+        "caller",
+        body["account"],
+        org["caller_role"],
+    )
+    for gap in gaps:
+        print("GAP", gap)
+    for row in sorted(rows, key=str.casefold):
+        print("EXCEPTION" if row in failures else "ACCOUNT", row)
+    if verbose:
+        for number, page in enumerate(body["pages"], 1):
+            print(
+                "PAGE",
+                number,
+                page["request"],
+                page["response_sha256"],
+                len(page["accounts"]),
+                "accounts",
+                "next_token" if page["next_token"] else "terminal",
+            )
+
+
+def review(policy, public, directory, verbose=False):
     slots = policy["slots"]
     nonces = [s["nonce"] for s in slots]
     require(slots and len(nonces) == len(set(nonces)), "empty or repeated challenges")
     require(all(re.fullmatch("[a-f0-9]{64}", n) for n in nonces), "invalid challenge")
     files = {p.stem: p for p in Path(directory).glob("*.json")}
     require(set(files) <= set(nonces), "unscheduled receipt")
-    print(evidence.PROCEDURE, policy["function"], evidence.source_hash())
+    print("FUNCTION", policy["function"])
+    if verbose:
+        print("COLLECTOR SOURCE SHA-256", evidence.source_hash())
     print("Signed snapshots only. Independently review CloudTrail, scope and time.")
     result = 0
     for slot in slots:
@@ -135,13 +230,19 @@ def review(policy, public, directory):
             result = 1
             continue
         body = verify(read(files[nonce]), policy, public, slot)
-        status, gaps, failures, rows = evaluate(body, slot["scope"])
-        print("SIGNATURE VALID", body["request"], body["start"], body["end"], nonce)
-        print(status, len(rows), "groups,", len(failures), "exceptions")
-        for gap in gaps:
-            print("GAP", gap)
-        for row in rows:
-            print("EXCEPTION" if row in failures else "OBSERVED", row)
+        print("SIGNATURE VALID", body["procedure"], body["start"], body["end"])
+        if verbose:
+            print("REQUEST", body["request"], "NONCE", nonce)
+        if body["procedure"] == evidence.ORG_PROCEDURE:
+            status, gaps, failures, rows = evaluate_accounts(body, slot)
+            report_accounts(body, status, gaps, failures, rows, verbose)
+        else:
+            status, gaps, failures, rows = evaluate(body, slot["scope"])
+            print(status, len(rows), "groups,", len(failures), "exceptions")
+            for gap in gaps:
+                print("GAP", gap)
+            for row in rows:
+                print("EXCEPTION" if row in failures else "OBSERVED", row)
         if status != "PASS":
             result = 1
     return result
@@ -151,7 +252,10 @@ def collect(policy, nonce, directory):
     import boto3
     from botocore.config import Config
 
-    require(any(s["nonce"] == nonce for s in policy["slots"]), "unscheduled challenge")
+    slot = next((s for s in policy["slots"] if s["nonce"] == nonce), None)
+    require(slot is not None, "unscheduled challenge")
+    procedure = slot.get("procedure", "default_group")
+    require(procedure in evidence.PROCEDURES, "unknown procedure")
     require(re.fullmatch("[a-f0-9]{64}", nonce), "invalid challenge")
     target = Path(directory) / (nonce + ".json")
     require(
@@ -175,7 +279,10 @@ def collect(policy, nonce, directory):
         and not config.get("Layers"),
         "unexpected deployment",
     )
-    reply = api.invoke(FunctionName=arn, Payload=evidence.encode({"nonce": nonce}))
+    event = {"nonce": nonce}
+    if procedure != "default_group":
+        event["procedure"] = procedure
+    reply = api.invoke(FunctionName=arn, Payload=evidence.encode(event))
     require(
         "FunctionError" not in reply and reply["ExecutedVersion"] == config["Version"],
         "invocation failed or changed version",
@@ -195,6 +302,10 @@ def main():
         cmd.add_argument("policy")
         cmd.add_argument("directory")
         cmd.add_argument("public" if action == "review" else "nonce")
+        if action == "review":
+            cmd.add_argument(
+                "-v", "--verbose", action="store_true", help="show digests and request IDs"
+            )
     args = parser.parse_args()
     if args.action == "package":
         Path("runner.zip").write_bytes(package())
@@ -202,7 +313,7 @@ def main():
     elif args.action == "collect":
         collect(read(args.policy), args.nonce, args.directory)
     else:
-        return review(read(args.policy), args.public, args.directory)
+        return review(read(args.policy), args.public, args.directory, args.verbose)
 
 
 if __name__ == "__main__":

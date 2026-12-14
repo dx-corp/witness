@@ -1,4 +1,4 @@
-"""One fixed AWS procedure. The caller supplies only a challenge."""
+"""Fixed AWS procedures. The caller supplies a challenge and picks one by name."""
 
 import base64
 import hashlib
@@ -9,6 +9,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 PROCEDURE = "aws.default-group.empty/v1"
+ORG_PROCEDURE = "aws.organizations.accounts/v1"
+ORG_TEST = "all_accounts_active"
+# Event name -> signed procedure identifier. Nothing else can be run.
+PROCEDURES = {"default_group": PROCEDURE, "organizations_accounts": ORG_PROCEDURE}
+MAX_PAGES = 5000
 
 
 def encode(obj):
@@ -23,6 +28,29 @@ def source_hash():
 
 def now():
     return datetime.now(UTC).isoformat()
+
+
+def canonical(obj):
+    """Canonical JSON of a provider response; timestamps become ISO 8601."""
+
+    def stamp(value):
+        if isinstance(value, datetime):
+            return value.isoformat()
+        raise TypeError("unexpected response value")
+
+    return json.dumps(
+        obj, sort_keys=True, separators=(",", ":"), allow_nan=False, default=stamp
+    ).encode()
+
+
+def error_code(exc):
+    """A provider error code, never its message, which can echo request data."""
+    response = getattr(exc, "response", None)
+    error = response.get("Error") if isinstance(response, dict) else None
+    code = error.get("Code") if isinstance(error, dict) else None
+    if isinstance(code, str) and re.fullmatch("[A-Za-z0-9.]{1,64}", code):
+        return code
+    return type(exc).__name__
 
 
 def pages(api, method, field, receipts, **kwargs):
@@ -72,9 +100,110 @@ def observe(client, region):
     return row
 
 
-def execute(event, context, client, key):
-    if set(event) != {"nonce"} or not re.fullmatch("[0-9a-f]{64}", event["nonce"]):
-        raise ValueError("expected a 32-byte challenge")
+def account_status(account):
+    status = account.get("Status") or account.get("State")
+    return status if isinstance(status, str) else "UNKNOWN"
+
+
+def census_accounts(api):
+    """Page ListAccounts until the terminal page (no NextToken). Empty pages
+    with a cursor are followed. A repeated or empty cursor, a provider error or
+    the page limit leaves the census incomplete."""
+    pages_read, members, seen, error, terminal = [], [], set(), None, False
+    kwargs = {}
+    try:
+        for _ in range(MAX_PAGES):
+            page = api.list_accounts(**kwargs)
+            token = page.get("NextToken")
+            accounts = [
+                {"id": a["Id"], "name": a["Name"], "status": account_status(a)}
+                for a in page["Accounts"]
+            ]
+            response = {k: v for k, v in page.items() if k != "ResponseMetadata"}
+            pages_read.append(
+                {
+                    "request": page["ResponseMetadata"]["RequestId"],
+                    "response_sha256": hashlib.sha256(canonical(response)).hexdigest(),
+                    "accounts": accounts,
+                    "next_token": token is not None,
+                }
+            )
+            members.extend(accounts)
+            if token is None:
+                terminal = True
+                break
+            if not isinstance(token, str) or not token:
+                error = "empty cursor"
+                break
+            if token in seen:
+                error = "repeated cursor"
+                break
+            seen.add(token)
+            kwargs["NextToken"] = token
+        else:
+            error = "page limit"
+    # Any provider failure leaves the census incomplete.
+    except Exception as exc:
+        error = error_code(exc)
+    ids = [m["id"] for m in members]
+    if error is None and len(set(ids)) != len(ids):
+        error = "duplicate account"
+    census = {"complete": terminal and error is None, "members": members}
+    if error is not None:
+        census["error"] = error
+    return pages_read, census
+
+
+def organizations_accounts(client, account):
+    api = client("organizations")
+    gaps = []
+    organization = {"id": None, "management_account": None, "caller_role": "unknown"}
+    try:
+        org = api.describe_organization()["Organization"]
+        organization["id"] = org["Id"]
+        organization["management_account"] = org["MasterAccountId"]
+    # Recorded as a gap, never a pass.
+    except Exception as exc:
+        gaps.append("organization unreadable: " + error_code(exc))
+        return organization, [], {"complete": False, "members": []}, gaps
+    pages_read, census = census_accounts(api)
+    if account == organization["management_account"]:
+        organization["caller_role"] = "management"
+    elif pages_read:
+        # Only the management account and delegated administrators can list.
+        organization["caller_role"] = "delegated_administrator"
+    else:
+        organization["caller_role"] = "member"
+        gaps.append(
+            "caller is not the organization management account or a delegated administrator"
+        )
+    if census["complete"] is not True:
+        gaps.append("census incomplete: " + census.get("error", "no terminal page"))
+    elif not census["members"]:
+        gaps.append("census is empty")
+    return organization, pages_read, census, gaps
+
+
+def account_test(census, gaps):
+    failing = [m for m in census["members"] if m["status"] != "ACTIVE"]
+    result = "INCOMPLETE" if gaps else "FAIL" if failing else "PASS"
+    return {"id": ORG_TEST, "result": result, "failing": failing}
+
+
+def receipt_key(name, nonce):
+    return f"receipts/{name}/{nonce}.json"
+
+
+def execute(event, context, client, key, output=None):
+    if not isinstance(event, dict):
+        raise ValueError("expected a 32-byte challenge and a known procedure")
+    name = event.get("procedure", "default_group")
+    if (
+        not set(event) <= {"nonce", "procedure"}
+        or name not in PROCEDURES
+        or not re.fullmatch("[0-9a-f]{64}", event.get("nonce", ""))
+    ):
+        raise ValueError("expected a 32-byte challenge and a known procedure")
     version = context.function_version
     arn = context.invoked_function_arn
     if not version.isdecimal() or not arn.endswith(":" + version):
@@ -83,10 +212,8 @@ def execute(event, context, client, key):
     account = client("sts").get_caller_identity()["Account"]
     if arn.split(":")[4] != account:
         raise ValueError("account mismatch")
-    result = client("ec2").describe_regions(AllRegions=False)
-    regions = sorted(r["RegionName"] for r in result["Regions"])
     body = {
-        "procedure": PROCEDURE,
+        "procedure": PROCEDURES[name],
         "source": source_hash(),
         "nonce": event["nonce"],
         "function": arn,
@@ -94,11 +221,23 @@ def execute(event, context, client, key):
         "request": context.aws_request_id,
         "start": start,
         "key": key,
-        "regions": regions,
-        "regions_request": result["ResponseMetadata"]["RequestId"],
-        "observations": [observe(client, region) for region in regions],
-        "end": now(),
     }
+    if output:
+        body["output"] = f"s3://{output}/{receipt_key(name, event['nonce'])}"
+    if name == "default_group":
+        result = client("ec2").describe_regions(AllRegions=False)
+        regions = sorted(r["RegionName"] for r in result["Regions"])
+        body["regions"] = regions
+        body["regions_request"] = result["ResponseMetadata"]["RequestId"]
+        body["observations"] = [observe(client, region) for region in regions]
+    else:
+        organization, pages_read, census, gaps = organizations_accounts(client, account)
+        body["organization"] = organization
+        body["pages"] = pages_read
+        body["census"] = census
+        body["gaps"] = gaps
+        body["test"] = account_test(census, gaps)
+    body["end"] = now()
     signed = client("kms").sign(
         KeyId=key,
         MessageType="DIGEST",
@@ -107,10 +246,28 @@ def execute(event, context, client, key):
     )
     if signed["KeyId"] != key:
         raise ValueError("unexpected signing key")
-    return {"body": body, "signature": base64.b64encode(signed["Signature"]).decode()}
+    receipt = {"body": body, "signature": base64.b64encode(signed["Signature"]).decode()}
+    if output:
+        # Object Lock (COMPLIANCE) keeps this copy for the retention period.
+        # IfNoneMatch refuses to replace a receipt for a used challenge.
+        client("s3").put_object(
+            Bucket=output,
+            Key=receipt_key(name, event["nonce"]),
+            Body=encode(receipt),
+            ContentType="application/json",
+            ChecksumAlgorithm="SHA256",
+            IfNoneMatch="*",
+        )
+    return receipt
 
 
 def handler(event, context):
     import boto3
 
-    return execute(event, context, boto3.client, os.environ["KEY_ARN"])
+    return execute(
+        event,
+        context,
+        boto3.client,
+        os.environ["KEY_ARN"],
+        os.environ.get("OUTPUT_BUCKET") or None,
+    )

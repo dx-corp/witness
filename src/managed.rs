@@ -317,7 +317,7 @@ pub async fn organization_population(config: &aws_config::SdkConfig) -> Result<P
         "accounts_missing_reader_access"
     } else if provider_total.is_none() {
         "provider_total_unavailable"
-    } else if provider_total_delta == Some(0) {
+    } else if provider_totals_reconciled(&members, &accounts) {
         "provider_totals_match"
     } else {
         "provider_total_mismatch"
@@ -764,13 +764,8 @@ pub async fn cloudtrail_evidence(
     let (lambda_events, trail_events, history_complete) = if history_available {
         let lambda_result =
             lookup_events(&client, "lambda.amazonaws.com", window_start, window_end).await;
-        let trail_result = lookup_events(
-            &client,
-            "cloudtrail.amazonaws.com",
-            window_start,
-            window_end,
-        )
-        .await;
+        let trail_result =
+            lookup_events(&client, "cloudtrail.amazonaws.com", window_start, now).await;
         let (lambda_events, lambda_complete) = match lambda_result {
             Ok(events) => (events, true),
             Err(_) => {
@@ -1030,7 +1025,9 @@ fn trail_write_for(event: &aws_sdk_cloudtrail::types::Event, trail_arn: &str) ->
         return Some(false);
     }
     let value = event_value(event)?;
-    let trail_name = trail_arn.rsplit("/trail/").next().unwrap_or(trail_arn);
+    let trail_name = trail_arn
+        .rsplit_once(":trail/")
+        .map_or(trail_arn, |(_, name)| name);
     let request_names = value
         .get("requestParameters")
         .and_then(serde_json::Value::as_object)
@@ -1056,7 +1053,7 @@ fn trail_write_for(event: &aws_sdk_cloudtrail::types::Event, trail_arn: &str) ->
             || resources.iter().any(|name| {
                 *name == trail_arn
                     || *name == trail_name
-                    || name.ends_with(&format!("/trail/{trail_name}"))
+                    || name.ends_with(&format!(":trail/{trail_name}"))
             }),
     )
 }
@@ -1130,6 +1127,25 @@ pub struct AccountCoverage {
     pub users_terminal_reached: Option<bool>,
     pub users_complete: Option<bool>,
     pub error: Option<String>,
+}
+
+fn provider_totals_reconciled(members: &[Member], accounts: &[AccountCoverage]) -> bool {
+    accounts
+        .iter()
+        .filter(|account| account.state == "active")
+        .all(|account| {
+            let collected = members
+                .iter()
+                .filter(|member| member.account_id == account.account_id)
+                .count();
+            account.user_count == Some(collected) && account.provider_total == Some(collected)
+        })
+}
+
+impl Population {
+    pub fn provider_totals_reconciled(&self) -> bool {
+        provider_totals_reconciled(&self.members, &self.integration_coverage.accounts)
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1335,6 +1351,44 @@ impl ManagedRun {
                     i64::try_from(total as i128 - self.population.members.len() as i128).ok()
                 }),
             "provider total delta does not match the population"
+        );
+        let expected_provider_total = (self.population.integration_coverage.roster_complete
+            && self
+                .population
+                .integration_coverage
+                .accounts
+                .iter()
+                .filter(|account| account.state == "active")
+                .all(|account| account.provider_total.is_some()))
+        .then(|| {
+            self.population
+                .integration_coverage
+                .accounts
+                .iter()
+                .filter(|account| account.state == "active")
+                .fold(0usize, |total, account| {
+                    total.saturating_add(account.provider_total.unwrap_or(0))
+                })
+        });
+        ensure!(
+            self.population.provider_total == expected_provider_total,
+            "provider total does not match the per-account totals"
+        );
+        let expected_coverage_status = if !self.population.integration_coverage.roster_complete {
+            "organization_roster_incomplete"
+        } else if self.population.integration_coverage.unconnected_accounts > 0 {
+            "accounts_missing_reader_access"
+        } else if self.population.provider_total.is_none() {
+            "provider_total_unavailable"
+        } else if self.population.provider_totals_reconciled() {
+            "provider_totals_match"
+        } else {
+            "provider_total_mismatch"
+        };
+        ensure!(
+            self.population.coverage_status == expected_coverage_status
+                && self.population.integration_coverage.status == expected_coverage_status,
+            "coverage status does not match the per-account evidence"
         );
         ensure!(
             self.population.integration_coverage.connected_accounts

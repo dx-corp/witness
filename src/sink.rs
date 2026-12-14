@@ -58,6 +58,17 @@ pub trait Sink {
     ) -> impl std::future::Future<Output = Result<()>>;
 }
 pub struct S3(pub aws_sdk_s3::Client);
+
+fn retention_whole_second(value: time::OffsetDateTime) -> Result<time::OffsetDateTime> {
+    if value.nanosecond() == 0 {
+        return Ok(value);
+    }
+    value
+        .replace_nanosecond(0)?
+        .checked_add(time::Duration::seconds(1))
+        .context("S3 retention date overflow")
+}
+
 impl S3 {
     pub fn new(config: &aws_config::SdkConfig) -> Self {
         // The sink supports ordinary buckets only and must never acquire S3 Express sessions.
@@ -106,9 +117,11 @@ impl S3 {
             default.years().is_none(),
             "use day-based S3 retention for managed output"
         );
-        let until = time::OffsetDateTime::now_utc()
-            .checked_add(time::Duration::days(i64::from(days)) + time::Duration::minutes(1))
-            .context("S3 retention date overflow")?;
+        let until = retention_whole_second(
+            time::OffsetDateTime::now_utc()
+                .checked_add(time::Duration::days(i64::from(days)) + time::Duration::minutes(1))
+                .context("S3 retention date overflow")?,
+        )?;
         Ok(crate::managed::ObjectRetention {
             mode: "COMPLIANCE".into(),
             retain_until: until.format(&time::format_description::well_known::Rfc3339)?,
@@ -180,8 +193,8 @@ impl S3 {
             .and_then(|retention| retention.retain_until_date())
             .context("stored output has no retain-until date")?;
         ensure!(
-            actual_until.secs() >= until.unix_timestamp(),
-            "stored output retention ends before the signed retention date"
+            actual_until.secs() == until.unix_timestamp(),
+            "stored output retention does not match the signed retention date"
         );
         Ok(())
     }
@@ -245,4 +258,25 @@ pub async fn deliver(
         .await?;
     }
     Ok(retention)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn managed_retention_rounds_up_before_signing() {
+        let fractional = time::OffsetDateTime::parse(
+            "2026-12-14T12:00:00.900Z",
+            &time::format_description::well_known::Rfc3339,
+        )
+        .unwrap();
+        let rounded = super::retention_whole_second(fractional).unwrap();
+        assert_eq!(rounded.nanosecond(), 0);
+        assert_eq!(
+            rounded
+                .format(&time::format_description::well_known::Rfc3339)
+                .unwrap(),
+            "2026-12-14T12:00:01Z"
+        );
+        assert_eq!(super::retention_whole_second(rounded).unwrap(), rounded);
+    }
 }

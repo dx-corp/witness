@@ -29,8 +29,8 @@ aws-config = { version = "=1.9.0", default-features = false, features = ["defaul
 aws-sdk-sts = { version = "=1.108.0", default-features = false, features = ["default-https-client", "rt-tokio"] }
 aws-sdk-s3 = { version = "=1.152.0", default-features = false, features = ["rt-tokio"] }
 aws-sdk-kms = { version = "=1.112.0", default-features = false, features = ["rt-tokio"] }
-aws-sdk-cloudtrail = { version = "=1.102.0", default-features = false, features = ["rt-tokio"] }
-aws-sdk-lambda = { version = "=1.123.0", default-features = false, features = ["rt-tokio"] }
+aws-sdk-cloudtrail = { version = "=1.125.0", default-features = false, features = ["rt-tokio"] }
+aws-sdk-lambda = { version = "=1.151.0", default-features = false, features = ["rt-tokio"] }
 aws-sdk-iam = { version = "=1.128.0", default-features = false, features = ["rt-tokio"] }
 aws-sdk-organizations = { version = "=1.132.0", default-features = false, features = ["rt-tokio"] }
 base64 = "0.22"

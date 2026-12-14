@@ -1,6 +1,6 @@
 FROM public.ecr.aws/lambda/provided:al2023 AS builder
 
-RUN dnf install -y cmake curl gcc gcc-c++ make perl zip && dnf clean all
+RUN dnf install -y cmake gcc gcc-c++ make perl zip && dnf clean all
 ENV CARGO_HOME=/usr/local/cargo RUSTUP_HOME=/usr/local/rustup
 ENV PATH=/usr/local/cargo/bin:$PATH
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.95.0

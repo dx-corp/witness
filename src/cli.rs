@@ -387,11 +387,6 @@ pub async fn run(command: Command) -> Result<u8> {
             let envelope = envelope_in(envelope)?;
             let signed = output::read(&envelope)?;
             let observation = signed.verify_observation(&public)?;
-            let signing_key_ids = signed
-                .signatures
-                .iter()
-                .map(|signature| signature.keyid.clone())
-                .collect::<Vec<_>>();
             match observation {
                 crate::access::Observation::Census(statement) => {
                     let request = statement.check_challenge(challenge.as_deref())?;
@@ -432,7 +427,7 @@ pub async fn run(command: Command) -> Result<u8> {
                         "managed runs contain their population in the signed output"
                     );
                     let run = statement.predicate;
-                    print_managed(&run, show_digests, &signing_key_ids);
+                    print_managed(&run, show_digests, &crate::signer::fingerprint(&public)?);
                     let coverage = &run.population.integration_coverage;
                     let passed = run.test.result == crate::managed::Verdict::Pass
                         && run.population.complete
@@ -440,6 +435,7 @@ pub async fn run(command: Command) -> Result<u8> {
                         && run.population.organizations_terminal_reached
                         && coverage.roster_complete
                         && coverage.unconnected_accounts == 0
+                        && run.population.provider_totals_reconciled()
                         && run.population.provider_total_delta == Some(0)
                         && run.cloudtrail.period_covered
                         && run.cloudtrail.modifications.is_empty();
@@ -524,16 +520,14 @@ pub async fn run(command: Command) -> Result<u8> {
     Ok(0)
 }
 
-fn print_managed(run: &crate::managed::ManagedRun, show_digests: bool, signing_key_ids: &[String]) {
+fn print_managed(run: &crate::managed::ManagedRun, show_digests: bool, public_fingerprint: &str) {
     let test_result = match run.test.result {
         crate::managed::Verdict::Pass => "Pass",
         crate::managed::Verdict::Fail => "Fail",
         crate::managed::Verdict::Indeterminate => "Indeterminate",
     };
     println!("Valid signature — AWS managed run");
-    for key_id in signing_key_ids {
-        println!("Signing key ID: {key_id}");
-    }
+    println!("Trusted public key SHA-256 (SPKI): {public_fingerprint}");
     println!("Test: {} — {test_result}", run.test.id);
     println!(
         "Target role: {} — {} ({})",

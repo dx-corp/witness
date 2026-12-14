@@ -109,7 +109,7 @@ AWS compatibility: the credential/KMS/STS pins match the parent workspace. IAM 1
 
 ## Managed AWS Lambda
 
-See [Managed AWS runs](managed-aws.md) for the published Lambda input contract, CloudTrail period checks, member-account coverage delta, one-object KMS output, compliance retention and dogfood deployment steps. The Lambda accepts a role ARN and explicit actions; its only test is IAM policy simulation. `witness verify` displays account and user names and hides technical digests unless `--show-digests` is supplied. The output is signed, but the CloudTrail absence claim is limited by the 90-day Event History window.
+See [Managed AWS runs](managed-aws.md) for the published Lambda input contract, CloudTrail period checks through the current configuration snapshot, per-account provider-total reconciliation, one-object KMS output, compliance retention and version-pinned dogfood deployment steps. The Lambda accepts a role ARN and explicit actions; its only test is IAM policy simulation. `witness verify` displays account and user names and hides technical digests unless `--show-digests` is supplied. Its signing identity is the SHA-256 fingerprint of the trusted public key supplied by the auditor, not an unsigned DSSE key ID. The output is signed, but the CloudTrail absence claim is limited by the 90-day Event History window.
 
 ## Scope observations and an optional S3 output sink
 

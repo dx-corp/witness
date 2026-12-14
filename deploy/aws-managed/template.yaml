@@ -19,9 +19,32 @@ Parameters:
     Type: String
     Default: bootstrap/witness-managed.zip
     Description: Versioned S3 key for the provided.al2023 bootstrap archive.
+  BootstrapObjectVersion:
+    Type: String
+    Default: ""
+    Description: Exact S3 object version returned by the bootstrap upload. Required when DeployLambda is true.
+  BootstrapCodeSha256:
+    Type: String
+    Default: ""
+    AllowedPattern: "^$|^[A-Za-z0-9+/]{43}=$"
+    ConstraintDescription: Must be the base64-encoded SHA-256 digest of the bootstrap ZIP.
+    Description: Base64 SHA-256 digest of the bootstrap ZIP. Required when DeployLambda is true.
 
 Conditions:
   CreateLambda: !Equals [!Ref DeployLambda, "true"]
+
+Rules:
+  ManagedPackageMustBePinned:
+    Assertions:
+      - Assert:
+          Fn::Or:
+            - Fn::Equals: [!Ref DeployLambda, "false"]
+            - Fn::And:
+                - Fn::Not:
+                    - Fn::Equals: [!Ref BootstrapObjectVersion, ""]
+                - Fn::Not:
+                    - Fn::Equals: [!Ref BootstrapCodeSha256, ""]
+        AssertDescription: DeployLambda=true requires BootstrapObjectVersion and BootstrapCodeSha256.
 
 Resources:
   EvidenceBucket:
@@ -240,6 +263,7 @@ Resources:
       Code:
         S3Bucket: !Ref EvidenceBucket
         S3Key: !Ref BootstrapObjectKey
+        S3ObjectVersion: !Ref BootstrapObjectVersion
       Environment:
         Variables:
           WITNESS_AUDIT_TRAIL_ARN: !GetAtt ManagedAuditTrail.Arn
@@ -254,9 +278,11 @@ Resources:
   ManagedVersion:
     Type: AWS::Lambda::Version
     Condition: CreateLambda
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
     Properties:
       FunctionName: !Ref ManagedFunction
-      CodeSha256: !GetAtt ManagedFunction.CodeSha256
+      CodeSha256: !Ref BootstrapCodeSha256
 
   ManagedAlias:
     Type: AWS::Lambda::Alias

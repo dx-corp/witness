@@ -7,6 +7,10 @@ Parameters:
     Type: String
   CodeDigest:
     Type: String
+  CollectorRoleName:
+    Type: String
+    Default: deixic-managed-evidence-collector
+    Description: Stable IAM role name used by the managed evidence collector.
   OutputRetentionDays:
     Type: Number
     Default: 0
@@ -130,6 +134,7 @@ Resources:
   Role:
     Type: AWS::IAM::Role
     Properties:
+      RoleName: !Ref CollectorRoleName
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
         Statement:
@@ -205,6 +210,7 @@ Resources:
   Collector:
     Type: AWS::Lambda::Function
     Properties:
+      Description: !Sub 'Role=${CollectorRoleName}; SHA256=${CodeDigest}'
       Runtime: python3.13
       Handler: evidence.handler
       Timeout: 600
@@ -219,9 +225,11 @@ Resources:
         S3Key: !Ref ArtifactKey
   Version:
     Type: AWS::Lambda::Version
+    UpdateReplacePolicy: Retain
     DependsOn: [Sign, Trail]
     Properties:
       FunctionName: !Ref Collector
+      Description: !Sub 'Role=${CollectorRoleName}; SHA256=${CodeDigest}'
       CodeSha256: !Ref CodeDigest
 Outputs:
   Function:

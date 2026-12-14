@@ -73,12 +73,47 @@ pub enum Command {
         /// Identifier field in a raw export. Defaults to Record.
         #[arg(long)]
         id_column: Option<String>,
+        #[command(flatten)]
+        platform: Box<PlatformTrust>,
     },
     Chain {
         #[command(subcommand)]
         command: Chain,
     },
 }
+/// Trust information obtained independently of the downloaded files.
+#[derive(Args)]
+#[command(next_help_heading = "Verify the platform's test list")]
+pub struct PlatformTrust {
+    /// Require a signed test list for this engagement. Use a trusted RSA-3072 DER public key.
+    #[arg(long, requires_all = ["workpaper", "key_version", "organization_id", "workspace_id", "audit_id", "control_id", "test_id"])]
+    pub(crate) platform_key: Option<PathBuf>,
+    /// Expected immutable platform signing key version.
+    #[arg(long, requires = "platform_key")]
+    pub(crate) key_version: Option<String>,
+    /// Expected platform organization ID.
+    #[arg(long, requires = "platform_key")]
+    pub(crate) organization_id: Option<String>,
+    /// Expected platform workspace ID.
+    #[arg(long, requires = "platform_key")]
+    pub(crate) workspace_id: Option<String>,
+    /// Expected audit ID from the engagement.
+    #[arg(long, requires = "platform_key")]
+    pub(crate) audit_id: Option<String>,
+    /// Expected control ID from the engagement.
+    #[arg(long, requires = "platform_key")]
+    pub(crate) control_id: Option<String>,
+    /// Expected test object ID from the engagement.
+    #[arg(long, requires = "platform_key")]
+    pub(crate) test_id: Option<String>,
+    /// Reject an older or newer signed audit revision.
+    #[arg(long, requires = "platform_key")]
+    pub(crate) audit_revision: Option<u64>,
+    /// Reject an older or newer scope revision.
+    #[arg(long, requires = "platform_key")]
+    pub(crate) scope_revision: Option<u64>,
+}
+
 #[derive(Args)]
 pub struct Write {
     /// Explicit output destination; creates objects without overwriting existing keys.
@@ -386,12 +421,13 @@ pub async fn run(command: Command) -> Result<u8> {
             population,
             workpaper,
             public_key,
+            platform,
             format,
             id_column,
         } => {
             let census = envelope_in(census)?;
             if let (Some(zip), Some(key)) = (workpaper, public_key) {
-                let report = workpaper::replay(&census, &zip, &public_key_text(key)?)?;
+                let report = workpaper::replay(&census, &zip, &public_key_text(key)?, &platform)?;
                 println!("{}", report.summary);
                 return Ok(u8::from(!report.equal));
             }

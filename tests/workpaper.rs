@@ -1,3 +1,5 @@
+#[path = "workpaper/platform.rs"]
+mod platform;
 mod support;
 
 use ed25519_dalek::pkcs8::EncodePublicKey;
@@ -103,6 +105,16 @@ fn key() -> Key {
 
 impl Example {
     fn zip(&self, method: CompressionMethod, edit: impl FnOnce(&mut String)) {
+        self.write_zip(method, edit, INDEX, None);
+    }
+
+    fn write_zip(
+        &self,
+        method: CompressionMethod,
+        edit: impl FnOnce(&mut String),
+        index: &str,
+        proof: Option<&str>,
+    ) {
         let mut file =
             ZipWriter::new(fs::File::create(self.dir.path().join("control.zip")).unwrap());
         let options = SimpleFileOptions::default().compression_method(method);
@@ -111,10 +123,13 @@ impl Example {
         for (name, contents) in [
             ("evidence/note.txt", "private attachment"),
             ("manifest.json", self.manifest),
-            ("control-index.json", INDEX),
+            ("control-index.json", index),
             ("workpaper.csv", self.rows.as_str()),
             ("test-repositories.txt", self.list.as_str()),
-        ] {
+        ]
+        .into_iter()
+        .chain(proof.map(|receipt| ("test-repositories.assurance.json", receipt)))
+        {
             file.start_file(name, options).unwrap();
             file.write_all(contents.as_bytes()).unwrap();
             sums.push_str(&format!("{}  {name}\n", sha256(contents.as_bytes())));

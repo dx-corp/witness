@@ -1,6 +1,7 @@
 //! Replay the repository comparison captured by a control workpaper.
-//! Only the census is authenticated. Workpaper labels and checksums are unsigned.
+//! The separately pinned platform key authenticates the retained test roster.
 mod archive;
+mod platform;
 
 use crate::{
     digest,
@@ -18,7 +19,12 @@ pub(crate) struct Report {
     pub equal: bool,
 }
 
-pub(crate) fn replay(census: &Path, zip: &Path, public: &str) -> Result<Report> {
+pub(crate) fn replay(
+    census: &Path,
+    zip: &Path,
+    public: &str,
+    trust: &crate::cli::PlatformTrust,
+) -> Result<Report> {
     let original = output::read_limited(census, 1024 * 1024)?;
     let envelope: Envelope = serde_json::from_slice(&original)?;
     ensure!(
@@ -90,7 +96,16 @@ pub(crate) fn replay(census: &Path, zip: &Path, public: &str) -> Result<Report> 
         ("Test repositories", comparison.population.to_string()),
         ("Matched by owner/name", comparison.matched.to_string()),
     ]);
-    let id = check_rows(&download, observed, fields, &comparison)?;
+    let context = check_rows(&download, observed, fields, &comparison)?;
+    let id = &context.id;
+    let platform = platform::check(
+        &download,
+        trust,
+        &context,
+        org,
+        observed,
+        comparison.population,
+    )?;
     let mut summary = format!(
         "Audit {} · Control {} · Test {id}\n\
          Census signature and members verified with the supplied key.\n\
@@ -103,6 +118,7 @@ pub(crate) fn replay(census: &Path, zip: &Path, public: &str) -> Result<Report> 
         comparison.population,
         comparison.matched
     );
+    summary.push_str(&platform);
     if !p.complete {
         summary.push_str("The signer marked the census incomplete.\n");
     }
@@ -125,7 +141,7 @@ pub(crate) fn replay(census: &Path, zip: &Path, public: &str) -> Result<Report> 
         "\n\
          GitHub organization {org} · Reported observation {}\n\
          Test records as of {cutoff}\n\
-         The signer reports the source and time. This key authenticates the census alone.\n\
+         The company attests to the source and time. GitHub did not sign these observations.\n\
          Workpaper checksums do not authenticate the audit or prove full coverage.\n\n\
          Public key SHA-256 (SPKI) {fingerprint}\n\
          Signed file SHA-256 {file_hash}\n\
@@ -171,12 +187,19 @@ pub(crate) const COLUMNS: [&str; 6] = [
     "Recorded by",
 ];
 
+struct TestContext {
+    id: String,
+    key: String,
+    start: OffsetDateTime,
+    end: OffsetDateTime,
+}
+
 fn check_rows(
     download: &archive::Download,
     observed: OffsetDateTime,
     mut expected: BTreeMap<&str, String>,
     result: &Comparison,
-) -> Result<String> {
+) -> Result<TestContext> {
     // A control can cover several tests. Identify the comparison first, then
     // bind it to just that test without retaining the rest of the CSV.
     let mut reader = csv::Reader::from_reader(download.rows.as_slice());
@@ -284,5 +307,10 @@ fn check_rows(
             && observed < instant(&end.1)?,
         "reported observation is outside the workpaper evidence window"
     );
-    Ok(id)
+    Ok(TestContext {
+        id,
+        key: test.0.clone(),
+        start: instant(&start.1)?,
+        end: instant(&end.1)?,
+    })
 }

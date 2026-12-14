@@ -4,6 +4,12 @@
 
 It takes about five minutes on each side.
 
+## Review evidence without a terminal
+
+[Download Witness Reader](https://github.com/dx-corp/witness/raw/refs/heads/main/deploy/reader/reader.html) and open the saved HTML file in a current browser. Try the built-in example or [follow the guide](https://github.com/dx-corp/witness/blob/main/deploy/reader/READER.md). Obtain the reader and signer information separately from the returned evidence.
+
+Request and review AWS default security groups, compare a signed GitHub census with a repository list, or check employee departures against access exports from multiple systems. The reader checks files locally. Print a workpaper, export the rows, or save reviewer notes. The CLI below remains the collection tool for GitHub and supports the separate Deixic control workpaper ZIP.
+
 ## Install
 
 On a Mac or Linux, open Terminal and paste:

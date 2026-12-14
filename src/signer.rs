@@ -99,17 +99,28 @@ impl Signer for Key {
         }
     }
 }
-pub fn verify(public: &str, input: &[u8], sig: &[u8]) -> Result<()> {
+fn ed25519_key(public: &str) -> Result<VerifyingKey> {
     if public.contains("BEGIN PUBLIC KEY") {
-        if let Ok(key) = VerifyingKey::from_public_key_pem(public) {
-            key.verify_strict(input, &ed25519_dalek::Signature::from_slice(sig)?)?;
-        } else {
-            P256Key::from_public_key_pem(public)?.verify(input, &Signature::from_der(sig)?)?;
-        }
+        return Ok(VerifyingKey::from_public_key_pem(public.trim())?);
+    }
+    Ok(VerifyingKey::from_bytes(
+        hex::decode(public.trim())?.as_slice().try_into()?,
+    )?)
+}
+/// Workpapers use the SHA-256 of the DER SubjectPublicKeyInfo for either key type.
+pub(crate) fn fingerprint(public: &str) -> Result<String> {
+    let der = if let Ok(key) = ed25519_key(public) {
+        key.to_public_key_der()?
     } else {
-        let bytes = hex::decode(public.trim())?;
-        VerifyingKey::from_bytes(bytes.as_slice().try_into()?)?
-            .verify_strict(input, &ed25519_dalek::Signature::from_slice(sig)?)?;
+        P256Key::from_public_key_pem(public.trim())?.to_public_key_der()?
+    };
+    Ok(crate::digest::sha256(der.as_bytes()))
+}
+pub fn verify(public: &str, input: &[u8], sig: &[u8]) -> Result<()> {
+    if let Ok(key) = ed25519_key(public) {
+        key.verify_strict(input, &ed25519_dalek::Signature::from_slice(sig)?)?;
+    } else {
+        P256Key::from_public_key_pem(public.trim())?.verify(input, &Signature::from_der(sig)?)?;
     }
     Ok(())
 }

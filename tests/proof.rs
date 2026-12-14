@@ -242,6 +242,30 @@ async fn cli_exit_codes_and_offline_demo() {
         .output()
         .unwrap();
     assert!(verified.status.success());
+    // A folder stands for its newest census list, so nobody types a filename.
+    let by_folder = support::witness()
+        .arg("verify")
+        .arg(dir.path())
+        .args(["--public-key", public.trim()])
+        .output()
+        .unwrap();
+    assert!(by_folder.status.success());
+    assert!(
+        String::from_utf8(by_folder.stderr)
+            .unwrap()
+            .contains(path.file_name().unwrap().to_str().unwrap())
+    );
+    let empty = tempfile::tempdir().unwrap();
+    assert!(
+        !support::witness()
+            .arg("verify")
+            .arg(empty.path())
+            .args(["--public-key", public.trim()])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
     let pop = dir.path().join("population.txt");
     fs::write(&pop, "example/a\n").unwrap();
     let result = support::witness()
@@ -261,7 +285,7 @@ async fn cli_exit_codes_and_offline_demo() {
     assert!(
         support::witness()
             .args(["reconcile", "--census"])
-            .arg(&path)
+            .arg(dir.path())
             .arg("--population")
             .arg(&pop)
             .output()

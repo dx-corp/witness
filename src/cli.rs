@@ -307,6 +307,7 @@ pub async fn run(command: Command) -> Result<u8> {
             } else {
                 public_key
             };
+            let envelope = envelope_in(envelope)?;
             let observation = output::read(&envelope)?.verify_observation(&public)?;
             let crate::access::Observation::Census(statement) = observation else {
                 ensure!(
@@ -333,6 +334,7 @@ pub async fn run(command: Command) -> Result<u8> {
             format,
             id_column,
         } => {
+            let census = envelope_in(census)?;
             let result = reconcile::compare(
                 &census,
                 &population,
@@ -364,4 +366,34 @@ pub async fn run(command: Command) -> Result<u8> {
         }
     }
     Ok(0)
+}
+
+/// An envelope path as given, or for a folder its newest census envelope.
+/// Census filenames start with their UTC observation time, so the last name
+/// in sorted order is the newest list. The choice goes to stderr so the
+/// person sees which list was checked.
+fn envelope_in(path: PathBuf) -> Result<PathBuf> {
+    if !path.is_dir() {
+        return Ok(path);
+    }
+    let mut lists = std::fs::read_dir(&path)
+        .with_context(|| format!("read folder {}", path.display()))?
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|file| {
+            file.is_file()
+                && file
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.ends_with(".dsse.json") && name.contains("-census-"))
+        })
+        .collect::<Vec<_>>();
+    lists.sort();
+    let newest = lists.pop().with_context(|| {
+        format!(
+            "no signed list (*-census-*.dsse.json) in {}",
+            path.display()
+        )
+    })?;
+    eprintln!("checking {}", newest.display());
+    Ok(newest)
 }

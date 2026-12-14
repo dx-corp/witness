@@ -62,6 +62,17 @@ witness reconcile --census evidence --population your-download.csv
 
 You'll see a line like `witnessed 167 · in population 167 · matched 167`. If the numbers match, you're done. If not, every item that appears on only one side is listed below that line. Each one is a question for the company.
 
+For a signed population download, verify its `.assurance.json` sidecar and the exact `.members.txt` bytes with the issuer's trusted KMS public key and scope:
+
+```sh
+witness verify-assurance population.assurance.json \
+  --members population.members.txt --public-key audit-key.der \
+  --key-version projects/PROJECT/locations/LOCATION/keyRings/RING/cryptoKeys/KEY/cryptoKeyVersions/VERSION \
+  --organization-id ORGANIZATION_ID --workspace-id WORKSPACE_ID
+```
+
+This check is offline. Obtain the DER key, key version, organization ID, and workspace ID through a trusted channel. It authenticates the assurance record and confirms the members file matches its signed witness digest; it does not replace verification of the company's census envelope.
+
 ## What it proves
 
 - **Proves:** the company's key signed this list, and the list Deixic tested matches what the company's own read of GitHub found.

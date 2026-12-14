@@ -33,6 +33,9 @@ pub struct Census {
     pub source: Source,
     pub population: String,
     pub observed_at: String,
+    /// Optional auditor request nonce. Omitted for existing historical censuses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub challenge: Option<String>,
     /// Traversal finished and no known visibility shortfall. Not proof of global coverage.
     pub complete: bool,
     pub incomplete_reason: Option<String>,
@@ -61,7 +64,39 @@ pub struct Statement<P = Census> {
     pub predicate_type: String,
     pub predicate: P,
 }
+/// A public, unpredictable 32-byte code from the auditor's original request.
+pub(crate) fn parse_challenge(value: &str) -> Result<String, &'static str> {
+    if value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        Ok(value.to_string())
+    } else {
+        Err("use the 64 lowercase hexadecimal characters from the original audit request")
+    }
+}
+
 impl Statement {
+    pub(crate) fn check_challenge(
+        &self,
+        expected: Option<&str>,
+    ) -> anyhow::Result<Option<&'static str>> {
+        if let Some(code) = expected {
+            anyhow::ensure!(
+                self.predicate.challenge.as_deref() == Some(code),
+                "signed census does not match the original request code"
+            );
+            Ok(Some(
+                "Signed request code matches. This does not establish when the source was read.",
+            ))
+        } else {
+            Ok(self.predicate.challenge.as_ref().map(
+                |_| "Signed request code unchecked. Supply --challenge from the original request.",
+            ))
+        }
+    }
+
     pub fn new(predicate: Census) -> Self {
         Self {
             statement_type: STATEMENT_TYPE.into(),
@@ -93,6 +128,14 @@ impl Statement {
             !self.predicate.complete || self.predicate.traversal_complete,
             "complete census has incomplete traversal"
         );
+        if let Some(code) = &self.predicate.challenge {
+            anyhow::ensure!(
+                self.predicate.source.kind == "github"
+                    && self.predicate.population == "repositories"
+                    && parse_challenge(code).is_ok(),
+                "invalid signed GitHub request code"
+            );
+        }
         Ok(())
     }
 }
@@ -110,6 +153,7 @@ impl Collected {
         Ok(Self {
             ids: vec![],
             predicate: Census {
+                challenge: None,
                 source: Source {
                     kind: kind.into(),
                     scope,

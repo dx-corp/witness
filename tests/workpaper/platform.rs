@@ -62,6 +62,15 @@ fn sign(example: &Example, keys: &RsaKeyPair, record: &Value) -> (String, String
 }
 
 fn verify(sample: &Example, code: i32, change: Option<(&str, &str)>) -> String {
+    verify_command(sample, code, change, &[])
+}
+
+fn verify_command(
+    sample: &Example,
+    code: i32,
+    change: Option<(&str, &str)>,
+    pins: &[&str],
+) -> String {
     let mut cmd = sample.run();
     for (flag, value) in [
         ("--public-key", "public-key.txt"),
@@ -78,7 +87,7 @@ fn verify(sample: &Example, code: i32, change: Option<(&str, &str)>) -> String {
         cmd.arg(flag)
             .arg(change.filter(|(f, _)| *f == flag).map_or(value, |(_, v)| v));
     }
-    let out = cmd.output().unwrap();
+    let out = cmd.args(pins).output().unwrap();
     assert_eq!(out.status.code(), Some(code), "{out:?}");
     if code == 2 {
         assert!(out.stdout.is_empty());
@@ -86,6 +95,47 @@ fn verify(sample: &Example, code: i32, change: Option<(&str, &str)>) -> String {
     } else {
         String::from_utf8(out.stdout).unwrap()
     }
+}
+
+#[tokio::test]
+async fn independently_kept_fingerprints_reject_another_validly_signed_snapshot() {
+    let keys = RsaKeyPair::generate(KeySize::Rsa3072).unwrap();
+    let sample = example(
+        &key(),
+        &key().public_key(true).unwrap(),
+        "Total supplied",
+        true,
+        false,
+    )
+    .await;
+    let census = sha256(&fs::read(&sample.census).unwrap());
+    let mut signed = record(&sample.list);
+    let (index, proof) = sign(&sample, &keys, &signed);
+    sample.write_zip(CompressionMethod::Stored, |_| {}, &index, Some(&proof));
+    let id = format!("sha256:{}", sha256(&serde_jcs::to_vec(&signed).unwrap()));
+    let pins = ["--census-sha256", &census, "--record-id", &id];
+    assert!(verify_command(&sample, 0, None, &pins).contains("Both signed records match"));
+    verify_command(&sample, 2, None, &pins[..2]);
+    verify_command(&sample, 2, None, &pins[2..]);
+    assert!(
+        verify_command(
+            &sample,
+            2,
+            None,
+            &["--census-sha256", &"0".repeat(64), "--record-id", &id]
+        )
+        .contains("census file differs")
+    );
+    signed["tests"][0]["runs"][0]["generationId"] = json!("another-run");
+    let (index, replacement) = sign(&sample, &keys, &signed);
+    sample.write_zip(
+        CompressionMethod::Stored,
+        |_| {},
+        &index,
+        Some(&replacement),
+    );
+    verify(&sample, 0, None);
+    assert!(verify_command(&sample, 2, None, &pins).contains("platform record differs"));
 }
 
 #[tokio::test]
@@ -174,4 +224,66 @@ async fn edited_zip_checksums_cannot_replace_a_signed_roster_or_change_the_cutof
         Some(&proof),
     );
     verify(&sample, 2, None);
+}
+
+#[tokio::test]
+async fn original_auditor_request_code_is_compared_with_the_signed_census() {
+    let code = sha256(b"original request");
+    let different_code = sha256(b"another request");
+    let pem = key().public_key(true).unwrap();
+    let sample = requested_example(&key(), &pem, "Unknown", true, false, Some(code.clone())).await;
+    sample.zip(CompressionMethod::Stored, |_| {});
+    let run = |sample: &Example, supplied: &str, verify_status: i32, replay_status: i32| {
+        let mut verify = support::witness();
+        verify
+            .current_dir(sample.dir.path())
+            .args(["verify", "evidence"]);
+        for (mut command, status) in [(verify, verify_status), (sample.run(), replay_status)] {
+            let out = command
+                .args(["--public-key", "public-key.txt", "--challenge", supplied])
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(status), "{out:?}");
+            if status == 0 {
+                assert!(
+                    String::from_utf8(out.stdout)
+                        .unwrap()
+                        .contains("Signed request code matches")
+                );
+            } else {
+                assert!(out.stdout.is_empty());
+            }
+        }
+    };
+    run(&sample, &code, 0, 0);
+    // A well-formed mismatch is a verification failure, or an input error for replay.
+    run(&sample, &different_code, 1, 2);
+    run(&sample, "not-a-code", 2, 2);
+    assert!(sample.replay(0).contains("Signed request code unchecked"));
+    let historical = example(&key(), &pem, "Unknown", true, false).await;
+    historical.zip(CompressionMethod::Stored, |_| {});
+    run(&historical, &code, 1, 2);
+    let invalid = support::witness()
+        .args([
+            "census",
+            "github",
+            "--challenge",
+            "not-a-code",
+            "--org",
+            "example",
+            "--out",
+            ".",
+            "--signer",
+            "ed25519:unused",
+        ])
+        .env_remove("GITHUB_TOKEN")
+        .current_dir(sample.dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(invalid.status.code(), Some(2));
+    assert!(
+        String::from_utf8(invalid.stderr)
+            .unwrap()
+            .contains("64 lowercase hexadecimal")
+    );
 }

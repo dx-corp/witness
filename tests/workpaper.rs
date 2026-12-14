@@ -36,10 +36,22 @@ async fn example(
     finished: bool,
     different: bool,
 ) -> Example {
+    requested_example(key, pem, visibility, finished, different, None).await
+}
+
+async fn requested_example(
+    key: &impl Signer,
+    pem: &str,
+    visibility: &str,
+    finished: bool,
+    different: bool,
+    challenge: Option<String>,
+) -> Example {
     let dir = tempfile::tempdir().unwrap();
     let mut data = Collected::new("github", "org:example".into(), "repositories", "mock").unwrap();
     data.ids = MEMBERS.lines().map(String::from).collect();
     data.predicate.observed_at = OBSERVED.into();
+    data.predicate.challenge = challenge;
     data.predicate.traversal_complete = finished;
     data.predicate.complete = finished && visibility != "Shortfall";
     data.predicate.coverage = match visibility {
@@ -325,7 +337,8 @@ async fn unsigned_checksums_cannot_substitute_for_replaying_the_recorded_compari
         sample.zip(CompressionMethod::Stored, |_| {});
         sample.replay(2);
     }
-    sample.rows = original.clone() + original.lines().last().unwrap();
+    sample.rows.clone_from(&original);
+    sample.rows.push_str(original.lines().last().unwrap());
     sample.zip(CompressionMethod::Stored, |_| {});
     sample.replay(2);
     sample.rows = original;

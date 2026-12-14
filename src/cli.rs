@@ -39,6 +39,9 @@ pub enum Command {
         public_key: String,
         #[arg(long)]
         members: Option<PathBuf>,
+        /// Require the code from the auditor's original request.
+        #[arg(long, value_parser = crate::statement::parse_challenge)]
+        challenge: Option<String>,
     },
     VerifyAssurance {
         sidecar: PathBuf,
@@ -112,6 +115,15 @@ pub struct PlatformTrust {
     /// Reject an older or newer scope revision.
     #[arg(long, requires = "platform_key")]
     pub(crate) scope_revision: Option<u64>,
+    /// SHA-256 of the exact census file reviewed, kept separately from the ZIP.
+    #[arg(long, requires_all = ["platform_key", "record_id"])]
+    pub(crate) census_sha256: Option<String>,
+    /// Expected sha256:<hex> ID of the signed platform record reviewed with this census.
+    #[arg(long, requires_all = ["platform_key", "census_sha256"])]
+    pub(crate) record_id: Option<String>,
+    /// Require the auditor's original request code in the signed census.
+    #[arg(long, requires = "workpaper", value_parser = crate::statement::parse_challenge)]
+    pub(crate) challenge: Option<String>,
 }
 
 #[derive(Args)]
@@ -129,6 +141,9 @@ pub enum Census {
     Github {
         #[arg(long)]
         org: String,
+        /// Bind a new census to the auditor's 64-character hexadecimal request code.
+        #[arg(long, value_parser = crate::statement::parse_challenge)]
+        challenge: Option<String>,
         #[arg(long, default_value = "GITHUB_TOKEN")]
         token_env: String,
         #[command(flatten)]
@@ -255,6 +270,7 @@ pub async fn run(command: Command) -> Result<u8> {
             let (collected, write, signer, config) = match source {
                 Census::Github {
                     org,
+                    challenge,
                     token_env,
                     write,
                 } => {
@@ -262,17 +278,14 @@ pub async fn run(command: Command) -> Result<u8> {
                     let token = std::env::var(token_env)
                         .context("token environment variable unavailable")?;
                     let signer = key(&write.signer).await?;
-                    (
-                        github::census(
-                            reqwest::Url::parse("https://api.github.com/")?,
-                            &org,
-                            &token,
-                        )
-                        .await?,
-                        write,
-                        signer,
-                        None,
+                    let mut report = github::census(
+                        reqwest::Url::parse("https://api.github.com/")?,
+                        &org,
+                        &token,
                     )
+                    .await?;
+                    report.predicate.challenge = challenge;
+                    (report, write, signer, None)
                 }
                 Census::Aws {
                     population,
@@ -362,6 +375,7 @@ pub async fn run(command: Command) -> Result<u8> {
         }
         Command::Verify {
             envelope,
+            challenge,
             public_key,
             members,
         } => {
@@ -369,6 +383,10 @@ pub async fn run(command: Command) -> Result<u8> {
             let envelope = envelope_in(envelope)?;
             let observation = output::read(&envelope)?.verify_observation(&public)?;
             let crate::access::Observation::Census(statement) = observation else {
+                ensure!(
+                    challenge.is_none(),
+                    "a request code requires a GitHub census"
+                );
                 ensure!(
                     members.is_none(),
                     "access statements do not have a census members file"
@@ -378,6 +396,7 @@ pub async fn run(command: Command) -> Result<u8> {
                 );
                 return Ok(0);
             };
+            let request = statement.check_challenge(challenge.as_deref())?;
             let automatic = output::local_member(&envelope, &statement.predicate.members_ref)?;
             let members = members.or_else(|| automatic.exists().then_some(automatic));
             if let Some(path) = members {
@@ -385,6 +404,9 @@ pub async fn run(command: Command) -> Result<u8> {
                 println!("valid signature and members digest");
             } else {
                 println!("valid signature; members not checked (file absent)");
+            }
+            if let Some(status) = request {
+                println!("{status}");
             }
         }
         Command::VerifyAssurance {

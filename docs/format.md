@@ -29,3 +29,7 @@ Access uses the same in-toto Statement v1/DSSE/JCS encoding with `predicateType:
 Access chains additionally group by principal so separate app installations or roles never link to each other. Their filename is `yyyymmddThhmmssZ-access-kind-scope-slug-PRINCIPAL_SHA256.dsse.json`; the principal suffix permits multiple installation reports at the same second without collisions. Access has no members file. Census encoding and digest rules are unchanged. Census-only operations reject access envelopes. The signed checks describe simulation output, never independent execution of the named actions.
 
 S3 receives the exact existing local envelope bytes and, for census, the validated canonical members bytes. Members are uploaded before the envelope using conditional PUTs that refuse existing keys. The destination is explicit and no key material is uploaded. There is no multi-object atomicity or automatic recovery/delete; failure retains local files and any successfully uploaded object.
+
+## Request code
+
+A GitHub repository census may include `predicate.challenge`, 32 random bytes encoded as 64 lowercase hexadecimal characters. The auditor chooses it independently for one request before the company signs. Witness omits it entirely on other censuses. The DSSE signature covers the code in the canonical statement. Verify it with the value kept at issuance. It cannot establish a trusted observation time or authenticate the source response. Older verifiers may reject a statement containing this field.

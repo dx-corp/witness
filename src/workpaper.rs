@@ -26,12 +26,21 @@ pub(crate) fn replay(
     trust: &crate::cli::PlatformTrust,
 ) -> Result<Report> {
     let original = output::read_limited(census, 1024 * 1024)?;
+    let file_hash = digest::sha256(&original);
+    ensure!(
+        trust
+            .census_sha256
+            .as_ref()
+            .is_none_or(|hash| hash == &file_hash),
+        "census file differs from the one reviewed"
+    );
     let envelope: Envelope = serde_json::from_slice(&original)?;
     ensure!(
         envelope.signatures.len() == 1,
         "expected a single census signature"
     );
     let statement = envelope.verify(public)?;
+    let request = statement.check_challenge(trust.challenge.as_deref())?;
     let p = &statement.predicate;
     let org = p
         .source
@@ -79,7 +88,6 @@ pub(crate) fn replay(
         .format(&Rfc3339)?
         .replace('Z', ".000Z");
     let fingerprint = signer::fingerprint(public)?;
-    let file_hash = digest::sha256(&original);
     let list_hash = digest::sha256(test);
     let finished = if p.traversal_complete { "Yes" } else { "No" };
     let fields = BTreeMap::from([
@@ -119,6 +127,12 @@ pub(crate) fn replay(
         comparison.matched
     );
     summary.push_str(&platform);
+    if let Some(status) = request {
+        writeln!(summary, "{status}")?;
+    }
+    if trust.record_id.is_some() {
+        summary.push_str("Both signed records match the separately supplied fingerprints.\n");
+    }
     if !p.complete {
         summary.push_str("The signer marked the census incomplete.\n");
     }

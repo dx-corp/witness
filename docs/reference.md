@@ -92,6 +92,8 @@ Missing signatures, mismatched context and partial trust arguments fail before t
 
 The `zip` reader accepts stored and Deflate entries without extracting or executing attachments. Limits are 4,096 entries, 256 MiB each for archive and total expanded size, 32 MiB each for the CSV and test signature file, 8 MiB each for the manifest, index and repository lists, 1 MiB each for checksums and envelope, and 2 KiB for the key file. For a larger download, use the separate verification and text-list commands. Those commands leave the ZIP and recorded comparison unchecked.
 
+For repeat verification, keep the SHA-256 of the original DSSE envelope file and the signed record ID from your trusted review. Supply `--census-sha256` (lowercase hex) and `--record-id` (`sha256:` plus lowercase hex) together. Both require platform verification. This binds the comparison to those exact signed inputs. The ZIP container and other attachments remain outside this check. Without separately kept fingerprints, a different authentic pair within the same audit revisions could also verify.
+
 ## Format and limits
 
 See [format reference](format.md). One writer should own an output directory; simultaneous writes are not supported. Filename collisions and non-increasing observation times are rejected rather than overwriting evidence. Preserve the original files, including their whitespace, because links hash entire envelope bytes. Failed writes can leave an orphan members file; inspect and retain it separately before retrying with a new timestamp.

@@ -10,7 +10,7 @@ For AWS dogfood, the managed mode runs an IAM role-policy simulation and an orga
 
 Use **Review with my agent** on an assigned control to connect your agent through Deixic. Sign in as the invited auditor in the agent. The engagement assignment and the client's sharing settings determine the records available. Check discrepancies and request supporting evidence in the same audit. The command-line tools below are optional for collection and independent checks.
 
-For the AWS default security group procedure, [review the collector and verification instructions](deploy/aws-audit/README.md). Its signed receipts use a separate format. The control report does not verify or import these receipts.
+The AWS default security group procedure still uses a separate receipt format; see the collector instructions in [audit evidence](../../../platform/audit-evidence/README.md). The managed Organizations command below verifies only account-census receipts and does not import them into a control report.
 
 ## Install
 
@@ -57,6 +57,20 @@ For a historical request, provide the original files from the requested period. 
 ## If you are the auditor
 
 For an open audit, choose **Request a new collection** in **Compare with Witness** when available. It drafts a request with a fresh random code. You can also generate one with `openssl rand -hex 32`. Keep a copy in your engagement records and ask the company to pass it to Witness. Add `--challenge "$REQUEST_CODE"` to `witness verify` or `witness reconcile --workpaper` using the value from your original request. A match rules out reuse of a statement signed before the unpredictable code was disclosed. The signer could still sign older data. Historical censuses without a request code remain usable for historical comparisons.
+
+### Verify a managed AWS Organizations receipt
+
+Use the auditor's original `policy.json`, trusted KMS public key, challenge, and independently reviewed collector-source digest:
+
+```sh
+witness verify-managed-bundle receipt.json \
+  --policy policy.json --public-key public.pem \
+  --challenge "$CHALLENGE" --source-sha256 "$SOURCE_SHA256"
+```
+
+Witness verifies the signed body, policy account/function/key and `organization_id`, challenge and time window, and the pinned collector digest. It checks that the signed invocation ARN and AWS request ID match the receipt's function and request fields. It reconciles each page's accounts with the census, checks pagination and recomputes `all_accounts_active`; a nonempty account-ID `scope` in the matching policy slot is required as an independent inventory. The report separates enumeration, reconciliation, control, and population-assurance states; `population_assurance` is derived from the review and is not a signed receipt field. The policy should also set `trail_logging_since` to a timestamp before the slot opens; a missing or late timestamp makes the review incomplete. An optional `log_validation` record is reported as auditor-supplied and is not rerun. When the signed body includes `output`, Witness checks the adjacent `<challenge>.s3.json` sidecar for the matching S3 location and retained object version; a missing sidecar makes the review incomplete. Witness does not query AWS or CloudTrail. Names and statuses appear by default. `--verbose` adds the collector digest, challenge, request IDs, page response hashes and retained S3 location/version.
+
+Each `pages[].response_body_sha256` is signature-bound and checked for lowercase SHA-256 form, but cannot be recomputed offline: the raw HTTP response bodies are not retained because they contain account email addresses. The report states this limitation. Exit 0 means `PASS`; exit 1 means `FAIL`, `INCOMPLETE` or a review gap; exit 2 rejects invalid input, policy, signature or trust data. The signature does not establish which code version ran, what AWS returned, the collection time, or CloudTrail completeness; corroborate those independently.
 
 ### Check a GitHub control workpaper
 

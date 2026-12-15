@@ -94,6 +94,20 @@ The `zip` reader accepts stored and Deflate entries without extracting or execut
 
 For repeat verification, keep the SHA-256 of the original DSSE envelope file and the signed record ID from your trusted review. Supply `--census-sha256` (lowercase hex) and `--record-id` (`sha256:` plus lowercase hex) together. Both require platform verification. This binds the comparison to those exact signed inputs. The ZIP container and other attachments remain outside this check. Without separately kept fingerprints, a different authentic pair within the same audit revisions could also verify.
 
+### Verify a managed AWS Organizations receipt
+
+Verify the locally supplied signed account-census receipt with the auditor's policy, trusted KMS P-256 public key, original challenge and independently reviewed collector-source digest:
+
+```sh
+witness verify-managed-bundle receipt.json \
+  --policy policy.json --public-key public.pem \
+  --challenge "$CHALLENGE" --source-sha256 "$SOURCE_SHA256"
+```
+
+The policy pins the account, function, key, organization ID, challenge window and independent account-ID inventory. The verifier checks the canonical signed body, invocation ARN and request-ID consistency, page/census agreement, terminal pagination and `all_accounts_active`; it reports enumeration, reconciliation, control and population assurance separately. `population_assurance` is a review result computed from complete enumeration and the policy inventory, not a signed receipt field. Missing inventory is `UNRECONCILED`; a differing inventory is `DIFFERS`; either prevents population assurance from being established. The policy should include `trail_logging_since` before the slot opens; otherwise review is incomplete. Optional `log_validation` is reported as auditor-supplied and is not rerun.
+
+Each `pages[].response_body_sha256` must be lowercase SHA-256 and is covered by the signature. Raw HTTP responses are not retained, so Witness cannot recompute those hashes offline; the report states this. Default output lists account names, IDs and statuses; `--verbose` adds the collector digest, challenge, request IDs and page hashes. If the signed body has an S3 `output`, Witness requires an adjacent `<challenge>.s3.json` sidecar matching bucket, key and version ID. This verifies only the supplied receipt and sidecar; Witness does not query AWS or CloudTrail, prove Object Lock, or independently establish the collector source or timestamp. Exit 0 means PASS, exit 1 means FAIL or INCOMPLETE, and exit 2 means invalid input, policy, signature or trust data.
+
 ## Format and limits
 
 See [format reference](format.md). One writer should own an output directory; simultaneous writes are not supported. Filename collisions and non-increasing observation times are rejected rather than overwriting evidence. Preserve the original files, including their whitespace, because links hash entire envelope bytes. Failed writes can leave an orphan members file; inspect and retain it separately before retrying with a new timestamp.

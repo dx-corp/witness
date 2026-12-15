@@ -9,6 +9,7 @@ mod reconcile;
 mod support;
 mod verify;
 mod verify_assurance;
+mod verify_managed_bundle;
 
 pub use access::Access;
 pub use arguments::{PlatformTrust, Population, Write};
@@ -20,6 +21,7 @@ pub use pubkey::Pubkey;
 pub use reconcile::Reconcile;
 pub use verify::Verify;
 pub use verify_assurance::VerifyAssurance;
+pub use verify_managed_bundle::VerifyManagedBundle;
 
 use anyhow::Result;
 
@@ -43,6 +45,14 @@ pub async fn run(command: Command) -> Result<u8> {
             args.key_version,
             args.organization_id,
             args.workspace_id,
+        ),
+        Command::VerifyManagedBundle(args) => verify_managed_bundle::run(
+            args.receipt,
+            args.policy,
+            args.public_key,
+            args.challenge,
+            args.source_sha256,
+            args.verbose,
         ),
         Command::Reconcile(args) => reconcile::run(
             args.census,

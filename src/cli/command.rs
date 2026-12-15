@@ -1,4 +1,6 @@
-use super::{Access, Census, Chain, Keygen, Pubkey, Reconcile, Verify, VerifyAssurance};
+use super::{
+    Access, Census, Chain, Keygen, Pubkey, Reconcile, Verify, VerifyAssurance, VerifyManagedBundle,
+};
 use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
@@ -25,6 +27,7 @@ pub enum Command {
     Pubkey(Pubkey),
     Verify(Verify),
     VerifyAssurance(VerifyAssurance),
+    VerifyManagedBundle(VerifyManagedBundle),
     /// Compare a raw population, or verify and replay a control workpaper offline.
     Reconcile(Reconcile),
     Chain {

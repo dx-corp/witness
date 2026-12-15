@@ -14,7 +14,7 @@ The verification summary displays account and user names and hides technical dig
 
 ## Dogfood deployment
 
-The CloudFormation template owns the dedicated audit trail, its log bucket, the signing key, the evidence bucket, and the Lambda function. The collector execution role and member-reader roles are managed by the AWS IaC stack. Apply the protected IaC workflow first so the collector role exists before CloudFormation creates the KMS key policy. Use `us-east-1` and retain `deixic-managed-evidence-collector` as the only principal trusted by the member-reader role.
+The CloudFormation template owns the dedicated audit trail, its log bucket, the signing key, the evidence bucket, and the Lambda function. The collector execution role and member-reader roles are managed by the AWS IaC stack. Apply the protected IaC workflow first so the collector role exists before CloudFormation creates the KMS key policy. For a complete organization census, the member-reader StackSet must be enabled in every active member account and Organizations trusted access must be activated by an authorized administrator. If those roles are disabled or unavailable, the run still signs its partial census but verification exits 1. Use `us-east-1` and retain `deixic-managed-evidence-collector` as the only principal trusted by the member-reader role.
 
 1. Deploy `deploy/aws-managed/template.yaml` with `DeployLambda=false`. The evidence and CloudTrail log buckets default to 365 days of COMPLIANCE retention for the dogfood environment. This is not a general legal-retention recommendation.
 

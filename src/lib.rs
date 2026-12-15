@@ -9,6 +9,7 @@ pub mod digest;
 pub mod dsse;
 pub mod github;
 pub mod managed;
+pub mod managed_bundle;
 pub mod output;
 pub mod reconcile;
 pub mod signer;

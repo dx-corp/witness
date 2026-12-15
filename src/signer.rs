@@ -120,8 +120,18 @@ pub fn verify(public: &str, input: &[u8], sig: &[u8]) -> Result<()> {
     if let Ok(key) = ed25519_key(public) {
         key.verify_strict(input, &ed25519_dalek::Signature::from_slice(sig)?)?;
     } else {
-        P256Key::from_public_key_pem(public.trim())?.verify(input, &Signature::from_der(sig)?)?;
+        verify_p256(public.as_bytes(), input, sig)?;
     }
+    Ok(())
+}
+pub fn verify_p256(public: &[u8], input: &[u8], sig: &[u8]) -> Result<()> {
+    let pem = std::str::from_utf8(public).ok().map(str::trim);
+    let key = if let Some(pem) = pem.filter(|text| text.starts_with("-----BEGIN PUBLIC KEY-----")) {
+        P256Key::from_public_key_pem(pem)?
+    } else {
+        P256Key::from_public_key_der(public)?
+    };
+    key.verify(input, &Signature::from_der(sig)?)?;
     Ok(())
 }
 pub fn keygen(path: &Path) -> Result<String> {

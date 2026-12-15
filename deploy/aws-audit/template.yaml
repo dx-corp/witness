@@ -11,6 +11,10 @@ Parameters:
     Type: String
     Default: deixic-managed-evidence-collector
     Description: Stable IAM role name used by the managed evidence collector.
+  ConnectorReaderRoleName:
+    Type: String
+    Default: ''
+    Description: Optional existing customer AWS connector reader role to grant the dedicated Witness trail reads.
   OutputRetentionDays:
     Type: Number
     Default: 0
@@ -23,6 +27,7 @@ Parameters:
       the audit firm's workpaper retention requirement.
 Conditions:
   Output: !Not [!Equals [!Ref OutputRetentionDays, 0]]
+  ConnectorReader: !Not [!Equals [!Ref ConnectorReaderRoleName, '']]
 Resources:
   Receipts:
     Type: AWS::S3::Bucket
@@ -79,6 +84,38 @@ Resources:
               StringEquals:
                 aws:SourceArn: !Sub arn:${AWS::Partition}:cloudtrail:${AWS::Region}:${AWS::AccountId}:trail/${AWS::StackName}
                 s3:x-amz-acl: bucket-owner-full-control
+  ConnectorTrailRead:
+    Type: AWS::IAM::Policy
+    Condition: ConnectorReader
+    Properties:
+      Roles: [!Ref ConnectorReaderRoleName]
+      PolicyName: WitnessTrailCorroborationRead
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: ListDigestVerificationKeys
+            Effect: Allow
+            Action: cloudtrail:ListPublicKeys
+            Resource: '*'
+          - Sid: LocateWitnessTrailBucket
+            Effect: Allow
+            Action: s3:GetBucketLocation
+            Resource: !GetAtt Logs.Arn
+          - Sid: ListOnlyThisAccountTrailObjects
+            Effect: Allow
+            Action: s3:ListBucket
+            Resource: !GetAtt Logs.Arn
+            Condition:
+              StringLike:
+                s3:prefix:
+                  - !Sub AWSLogs/${AWS::AccountId}/
+                  - !Sub AWSLogs/${AWS::AccountId}/*
+          - Sid: ReadOnlyThisAccountTrailLogsAndDigests
+            Effect: Allow
+            Action: s3:GetObject
+            Resource:
+              - !Sub ${Logs.Arn}/AWSLogs/${AWS::AccountId}/CloudTrail/*
+              - !Sub ${Logs.Arn}/AWSLogs/${AWS::AccountId}/CloudTrail-Digest/*
   Trail:
     Type: AWS::CloudTrail::Trail
     DependsOn: Delivery
@@ -240,6 +277,10 @@ Outputs:
     Value: !GetAtt Trail.Arn
   LogBucket:
     Value: !Ref Logs
+  TrailLogBucket:
+    Value: !Ref Logs
+  TrailS3KeyPrefix:
+    Value: ''
   ReceiptBucket:
     Condition: Output
     Value: !Ref Receipts

@@ -117,6 +117,27 @@ delegated administrator account. Additional management event copies, invocation 
 storage can incur charges. The log bucket and key survive stack deletion.
 The trail records account-wide management events. Restrict access to its logs.
 
+`ConnectorReaderRoleName` is optional. When set, the stack grants that existing
+customer role `cloudtrail:ListPublicKeys` and read-only access to this stack's
+log bucket under `AWSLogs/<account>/CloudTrail/` and
+`AWSLogs/<account>/CloudTrail-Digest/`; it grants no bucket writes or access to
+other buckets. This template creates an account-level trail; organization
+trail prefixes are not included in the approved account-prefix grant, so
+organization-trail digest and request checks remain unavailable. The
+corroboration worker also reports trail status as partial because
+`cloudtrail:GetTrailStatus` and
+`cloudtrail:DescribeTrails` are intentionally not granted under the current
+read boundary; do not interpret event or digest matches as proof of continuous
+trail logging. Supply `trail_log_bucket` from this stack's `TrailLogBucket`
+output and keep `trail_s3_key_prefix` empty; do not substitute the separate
+receipt-object pins. The signed digest binds its bucket and object location,
+but it does not carry the trail ARN, and the worker cannot independently prove
+that the issued bucket pin equals this stack output without an unapproved
+trail-configuration read. Treat any request or digest match as evidence for
+the issued bucket pin only, not proof of this trail's identity. If the output
+pin cannot be established, report the checks as unavailable rather than
+relying on matches from another bucket.
+
 ```sh
 set -eu
 digest=$(python3 workpaper.py package)
@@ -126,6 +147,7 @@ aws cloudformation deploy --stack-name "$STACK" --template-file template.yaml \
   --capabilities CAPABILITY_NAMED_IAM --parameter-overrides \
   ArtifactBucket="$BUCKET" ArtifactKey="$key" CodeDigest="$digest" \
   CollectorRoleName=deixic-managed-evidence-collector \
+  ConnectorReaderRoleName="${CONNECTOR_READER_ROLE_NAME:-}" \
   OutputRetentionDays="${RETENTION_DAYS:-0}"
 aws cloudformation describe-stacks --stack-name "$STACK" --query 'Stacks[0].Outputs'
 ```

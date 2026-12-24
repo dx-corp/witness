@@ -1,4 +1,4 @@
-use crate::{digest, output};
+use crate::{audit_csv::AuditRead, digest, output};
 use anyhow::{Context, Result, ensure};
 use std::{collections::BTreeSet, path::Path};
 pub struct Comparison {
@@ -8,6 +8,7 @@ pub struct Comparison {
     pub missing: Vec<String>,
     pub extra: Vec<String>,
     pub complete: bool,
+    pub audit_report: Option<String>,
 }
 impl Comparison {
     pub fn equal(&self) -> bool {
@@ -39,6 +40,7 @@ pub fn compare(
             .and_then(|s| s.to_str())
             .unwrap_or("lines")
     });
+    let mut audit = None;
     let ids: Vec<String> = match format {
         "csv" => {
             let mut reader = csv::Reader::from_reader(input.as_bytes());
@@ -48,14 +50,25 @@ pub fn compare(
                 !headers.iter().eq(columns) && !headers.iter().eq(columns[1..].iter().copied()),
                 "this CSV contains workpaper notes. Use --workpaper with the complete ZIP and --public-key"
             );
+            let fields = AuditRead::columns(headers)?;
+            audit = fields.map(|_| AuditRead::default());
             let index = headers
                 .iter()
                 .position(|s| s == column.unwrap_or("Record"))
                 .context("CSV ID column absent; default is Record; use --id-column")?;
-            reader
-                .records()
-                .map(|row| Ok(row?.get(index).context("missing CSV ID")?.to_owned()))
-                .collect::<Result<_>>()?
+            ensure!(
+                headers.iter().filter(|h| *h == &headers[index]).count() == 1,
+                "duplicate CSV ID column"
+            );
+            let mut ids = Vec::new();
+            for row in reader.records() {
+                let row = row?;
+                if let (Some(read), Some(fields)) = (&mut audit, fields) {
+                    read.observe(&row, fields);
+                }
+                ids.push(row[index].to_owned());
+            }
+            ids
         }
         "json" => {
             let value: serde_json::Value = serde_json::from_str(input)?;
@@ -74,8 +87,15 @@ pub fn compare(
         "lines" | "txt" => input.lines().map(str::to_owned).collect(),
         _ => anyhow::bail!("format must be csv, json or lines"),
     };
+    let rows = ids.len();
     let normalized = digest::members(ids, statement.predicate.source.kind == "github")?;
-    compare_lists(&bytes, &normalized, statement.predicate.complete)
+    let mut comparison = compare_lists(&bytes, &normalized, statement.predicate.complete)?;
+    if let Some(read) = audit {
+        let (complete, report) = read.report(rows, comparison.population)?;
+        comparison.complete &= complete;
+        comparison.audit_report = Some(report);
+    }
+    Ok(comparison)
 }
 
 pub(crate) fn compare_lists(members: &[u8], test: &[u8], complete: bool) -> Result<Comparison> {
@@ -94,5 +114,6 @@ pub(crate) fn compare_lists(members: &[u8], test: &[u8], complete: bool) -> Resu
             .map(|s| s.to_string())
             .collect(),
         complete,
+        audit_report: None,
     })
 }

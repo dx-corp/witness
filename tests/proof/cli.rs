@@ -125,3 +125,49 @@ async fn cli_exit_codes_and_offline_demo() {
         Some(2)
     );
 }
+
+#[tokio::test]
+async fn synthetic_census_signature_alone_cannot_confirm_members_or_freshness() {
+    let signing = super::proof_support::key();
+    let public = signing.public_key(false).unwrap();
+    for complete in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = output::write(
+            census(&["example/a"], complete, "2026-01-01T00:00:00Z"),
+            dir.path(),
+            &signing,
+        )
+        .await
+        .unwrap();
+        let verify = |file: &std::path::Path| {
+            support::witness()
+                .arg("verify")
+                .arg(file)
+                .args(["--public-key", &public])
+                .output()
+                .unwrap()
+        };
+        let result = verify(&path);
+        assert_eq!(result.status.code(), Some(i32::from(!complete)));
+        let report = String::from_utf8(result.stdout).unwrap();
+        for field in [
+            "org:example",
+            "2026-01-01T00:00:00Z",
+            "unknown",
+            "No request code",
+            "GitHub did not sign",
+        ] {
+            assert!(report.contains(field), "{report}");
+        }
+        let isolated = tempfile::tempdir().unwrap();
+        let alone = isolated.path().join("synthetic.dsse.json");
+        fs::copy(path, &alone).unwrap();
+        let absent = verify(&alone);
+        assert_eq!(absent.status.code(), Some(1));
+        assert!(
+            String::from_utf8(absent.stdout)
+                .unwrap()
+                .contains("members not checked")
+        );
+    }
+}

@@ -287,3 +287,69 @@ async fn original_auditor_request_code_is_compared_with_the_signed_census() {
             .contains("64 lowercase hexadecimal")
     );
 }
+
+// Synthetic signed selection. The audit extends beyond the exported workpaper window.
+#[tokio::test]
+async fn standalone_and_workpaper_checks_keep_the_signed_snapshot_in_scope() {
+    let keys = RsaKeyPair::generate(KeySize::Rsa3072).unwrap();
+    let sample = example(
+        &key(),
+        &key().public_key(true).unwrap(),
+        "Unknown",
+        false,
+        false,
+    )
+    .await;
+    let mut signed = record(&sample.list);
+    signed["periodEnd"] = json!("2027-01-01T00:00:00Z");
+    let (index, proof) = sign(&sample, &keys, &signed);
+    sample.write_zip(CompressionMethod::Stored, |_| {}, &index, Some(&proof));
+    let dir = sample.dir.path();
+    fs::write(dir.join("synthetic.json"), proof).unwrap();
+    fs::write(dir.join("synthetic.txt"), &sample.list).unwrap();
+    let standalone = || {
+        support::witness()
+            .current_dir(dir)
+            .args([
+                "verify-assurance",
+                "synthetic.json",
+                "--members",
+                "synthetic.txt",
+                "--public-key",
+                "audit.der",
+                "--key-version",
+                "version",
+                "--organization-id",
+                "org",
+                "--workspace-id",
+                "workspace",
+            ])
+            .output()
+            .unwrap()
+    };
+    let result = standalone();
+    assert!(result.status.success(), "{result:?}");
+    let scope = String::from_utf8(result.stdout).unwrap();
+    assert!(scope.contains("Company census and request code not checked"));
+    assert!(scope.contains("audit-a") && scope.contains("EX-03") && scope.contains("repo-review"));
+    let replay = verify(&sample, 1, None);
+    assert!(replay.contains("signer marked the census incomplete"));
+    for report in [scope, replay] {
+        for field in [
+            "2 selected from 3 test records",
+            "GitHub organization example",
+            CUTOFF,
+            "2026-01-01T00:00:00Z",
+            "2027-01-01T00:00:00Z",
+            "full audit period or other organizations",
+        ] {
+            assert!(report.contains(field), "{report}");
+        }
+    }
+    signed["periodEnd"] = json!(CUTOFF);
+    let (_, invalid) = sign(&sample, &keys, &signed);
+    fs::write(dir.join("synthetic.json"), invalid).unwrap();
+    let rejected = standalone();
+    assert_eq!(rejected.status.code(), Some(1));
+    assert!(rejected.stdout.is_empty());
+}

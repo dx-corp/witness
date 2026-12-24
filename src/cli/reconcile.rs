@@ -50,6 +50,9 @@ pub(super) fn run(
         id_column.as_deref(),
     )?;
     println!("Set comparison only; signature not authenticated. Run verify separately.");
+    if let Some(report) = &result.audit_report {
+        println!("{report}");
+    }
     println!(
         "witnessed {} · in population {} · matched {}",
         result.witnessed, result.population, result.matched

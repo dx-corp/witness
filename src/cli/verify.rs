@@ -34,14 +34,37 @@ pub(super) fn run(
             let automatic =
                 crate::output::local_member(&envelope, &statement.predicate.members_ref)?;
             let members = members.or_else(|| automatic.exists().then_some(automatic));
+            let checked = members.is_some();
             if let Some(path) = members {
                 crate::output::check_members(&statement, &path)?;
                 println!("valid signature and members digest");
             } else {
                 println!("valid signature; members not checked (file absent)");
             }
-            if let Some(status) = request {
-                println!("{status}");
+            let p = &statement.predicate;
+            println!(
+                "Signer reports {:?} {:?} in {:?} at {:?}, {} members. Traversal finished: {}. Complete: {}. Visibility: {:?}.",
+                p.source.kind,
+                p.population,
+                p.source.scope,
+                p.observed_at,
+                p.count,
+                p.traversal_complete,
+                p.complete,
+                p.coverage
+            );
+            if p.source.kind == "github" {
+                println!("GitHub did not sign this observation.");
+                if p.coverage != "known_total" {
+                    println!("Repository coverage is unconfirmed.");
+                }
+                println!(
+                    "{}",
+                    request.unwrap_or("No request code. Collection freshness is unconfirmed.")
+                );
+            }
+            if !checked || !p.complete {
+                return Ok(1);
             }
         }
         crate::access::Observation::Access(statement) => {

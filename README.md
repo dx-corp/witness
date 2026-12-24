@@ -117,13 +117,17 @@ Keep the download beside `evidence/` and `public-key.txt`. Check the signature f
 witness verify evidence --public-key public-key.txt
 ```
 
-Continue only if you see `valid signature and members digest`. Use the name of the file you downloaded.
+Continue only if you see `valid signature and members digest`. A missing list or a census marked incomplete returns 1. Check the reported scope, time and visibility. A completed listing can still have unknown visibility. GitHub does not sign these observations. If you issued a request code, add `--challenge "$REQUEST_CODE"` to the verification command.
+
+Use the name of the file you downloaded.
 
 ```sh
 witness reconcile --census evidence --population test-repositories.txt
 ```
 
-`--population` only compares sets. When all three counts match, the names match. Check any differences listed below it and confirm the scope of both lists.
+`--population` only compares sets. To check an audit Records CSV, substitute its filename for `test-repositories.txt`. Witness reads the `Record` column and reports the result view and time. It still lists differences when the read is partial, truncated, unresolved, missing membership information, or spans multiple times. Those cases, repeated names and an audit CSV with no rows return 1 even when the sets match. Missing or duplicate qualification columns in a qualified export return 2.
+
+A zero exit code means the names matched under the reported conditions. The unsigned CSV may contain only the loaded rows. Older exports and plain lists have no read qualifications. Use the signed control workpaper above to check the retained roster at the census cutoff.
 
 ### Check a signed assurance record
 

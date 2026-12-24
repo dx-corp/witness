@@ -52,6 +52,52 @@ struct Run {
     collection_receipt_sha256: Vec<String>,
 }
 
+impl Record {
+    fn snapshot(&self) -> Result<String> {
+        let cutoff = instant(&self.witness_members_as_of)?;
+        let owner = &self.witness_github_organization;
+        ensure!(
+            (1..=39).contains(&owner.len())
+                && owner
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                && self.witness_members_count > 0
+                && self.witness_members_count <= self.witness_roster_count
+                && self.tests[0].test_object_id == self.witness_members_test_object_id
+                && cutoff == instant(&self.through)?
+                && instant(&self.period_start)? <= cutoff
+                && cutoff < instant(&self.period_end)?,
+            "inconsistent signed repository scope or cutoff"
+        );
+        Ok(format!(
+            "GitHub organization {owner} as of {}. Platform reports {} selected from {} test records (total before filtering by organization).\n\
+             Audit period starts {} and ends before {}.\n\
+             This snapshot does not establish coverage of the full audit period or other organizations.\n",
+            self.witness_members_as_of,
+            self.witness_members_count,
+            self.witness_roster_count,
+            self.period_start,
+            self.period_end
+        ))
+    }
+}
+
+/// Older digest-only sidecars do not establish an organization-scoped roster.
+pub(crate) fn signed_scope(value: serde_json::Value) -> Result<String> {
+    if value.get("witnessGithubOrganization").is_none() {
+        return Ok("Repository scope and period coverage are unconfirmed.\n".into());
+    }
+    let record: Record = serde_json::from_value(value).context("invalid signed test record")?;
+    let [test] = &record.tests;
+    Ok(format!(
+        "Signed audit {:?}, control {:?}, test {:?}. Compare these with your engagement records.\n{}",
+        record.audit_id,
+        test.control_ids[0],
+        test.test_object_id,
+        record.snapshot()?
+    ))
+}
+
 fn digest_hex(text: &str) -> bool {
     text.len() == 64
         && text
@@ -121,7 +167,7 @@ pub(super) fn check(
         "platform record differs from the one reviewed"
     );
     let record: Record = serde_json::from_value(value).context("invalid signed test record")?;
-    let [test] = record.tests;
+    let [test] = &record.tests;
     ensure!(
         binding.members == "test-repositories.txt"
             && binding.assurance == archive::SIDECAR
@@ -135,7 +181,6 @@ pub(super) fn check(
             && index.control_id == required(&trust.control_id)?
             && test.test_object_id == context.id
             && context.id == required(&trust.test_id)?
-            && record.witness_members_test_object_id == context.id
             && test.test_key == context.key,
         "signed test record does not match the expected audit, control or test"
     );
@@ -153,9 +198,7 @@ pub(super) fn check(
     ensure!(
         record.witness_github_organization == org.to_ascii_lowercase()
             && record.witness_members_count == count
-            && record.witness_roster_count >= count
             && instant(&record.witness_members_as_of)? == cutoff
-            && instant(&record.through)? == cutoff
             && instant(&record.period_start)? == context.start
             && instant(&record.period_end)? >= context.end,
         "signed repository scope, count or cutoff differs from the comparison"
@@ -190,11 +233,11 @@ pub(super) fn check(
     }
     Ok(format!(
         "Platform signature, test list and engagement verified. Audit revision {} · Scope revision {}\n\
-         {count} selected from {} test records. {receipts} of {} retained runs include a collection time and receipt hash.\n\
+         {}{receipts} of {} retained runs include a collection time and receipt hash.\n\
          Platform public key SHA-256 (SPKI) {}\nSigned test record {}\nTest baseline SHA-256 {}\n",
         record.audit_revision,
         record.scope_revision,
-        record.witness_roster_count,
+        record.snapshot()?,
         test.runs.len(),
         digest::sha256(&key),
         verified.record_id,

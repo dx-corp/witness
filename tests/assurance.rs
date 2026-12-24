@@ -117,6 +117,8 @@ fn cli_verifies_signed_assurance_offline_and_rejects_tampering() {
     let stdout = String::from_utf8(verified.stdout).unwrap();
     assert!(stdout.contains("Verified signed assurance record sha256:"));
     assert!(stdout.contains("Witness members digest matches "));
+    assert!(stdout.contains("Repository scope and period coverage are unconfirmed"));
+    assert!(stdout.contains("Company census and request code not checked"));
     assert!(stdout.contains("Cloud Audit Logs request reason: Deixic audit observation "));
 
     let original_sidecar = fs::read_to_string(&sidecar).unwrap();

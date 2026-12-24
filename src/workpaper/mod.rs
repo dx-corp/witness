@@ -6,5 +6,6 @@ mod replay;
 mod report;
 mod rows;
 
+pub(crate) use platform::signed_scope;
 pub(crate) use replay::replay;
 pub(crate) use rows::COLUMNS;

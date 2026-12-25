@@ -87,24 +87,6 @@ pub fn verify_observation(
     .audit_log_reason)
 }
 
-/// Verify a signed population sidecar and the exact bytes of its members file.
-pub fn verify_assurance<R: Read>(
-    sidecar_bytes: &[u8],
-    members: R,
-    public_key_der: &[u8],
-    expected_key_version: &str,
-    expected_tenant: (&str, &str),
-) -> Result<VerifiedAssurance> {
-    verify_assurance_record(
-        sidecar_bytes,
-        members,
-        public_key_der,
-        expected_key_version,
-        expected_tenant,
-    )
-    .map(|(verified, _)| verified)
-}
-
 /// Hand the workpaper verifier only the already authenticated canonical record.
 pub(crate) fn verify_assurance_record(
     sidecar_bytes: &[u8],

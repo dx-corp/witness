@@ -8,7 +8,7 @@ pub struct Comparison {
     pub missing: Vec<String>,
     pub extra: Vec<String>,
     pub complete: bool,
-    pub audit_report: Option<String>,
+    pub(crate) audit_report: Option<String>,
 }
 impl Comparison {
     pub fn equal(&self) -> bool {

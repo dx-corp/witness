@@ -66,7 +66,7 @@ pub(crate) fn replay(
     let download = archive::read(zip)?;
     let test = &download.repositories;
     ensure!(
-        !test.is_empty() && digest::read_members(test, true)? == *test,
+        !test.is_empty() && digest::canonical_count(test, true)?.is_some(),
         "test list must be nonempty, sorted, unique lowercase names with line feeds"
     );
     rows::check_names(org, &members)?;

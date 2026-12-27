@@ -42,3 +42,20 @@ async fn matching_names_do_not_imply_traversal_or_visibility() {
         assert!(sample.replay(code).contains(expected));
     }
 }
+
+#[tokio::test]
+async fn replay_rejects_crlf_and_preserves_invalid_id_errors_after_duplicates() {
+    let pem = key().public_key(true).unwrap();
+    let mut sample = example(&key(), &pem, "Total supplied", true, false).await;
+    for (list, error) in [
+        ("example/alpha\r\nexample/bravo\n", "test list"),
+        (
+            "example/alpha\nexample/alpha\nexample/\tbravo\n",
+            "empty or control-containing member ID",
+        ),
+    ] {
+        sample.list = list.into();
+        sample.zip(CompressionMethod::Deflated, |_| {});
+        assert!(sample.replay(2).contains(error));
+    }
+}

@@ -54,20 +54,14 @@ pub fn check_members(statement: &Statement, path: &Path) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 pub(crate) fn validate_members(statement: &Statement, bytes: &[u8]) -> Result<()> {
-    let canonical = digest::read_members(bytes, statement.predicate.source.kind == "github")?;
-    ensure!(
-        bytes == canonical,
-        "members file is not normalized, sorted and deduplicated"
-    );
+    let count = digest::canonical_count(bytes, statement.predicate.source.kind == "github")?
+        .context("members file is not normalized, sorted and deduplicated")?;
     ensure!(
         digest::sha256(bytes) == statement.predicate.members_digest,
         "members digest mismatch"
     );
     statement.validate()?;
-    ensure!(
-        std::str::from_utf8(bytes)?.lines().count() == statement.predicate.count,
-        "members count mismatch"
-    );
+    ensure!(count == statement.predicate.count, "members count mismatch");
     Ok(())
 }
 fn create(path: &Path, bytes: &[u8]) -> Result<()> {
